@@ -6,13 +6,21 @@ The launcher does not include or download the game.
 
 ## Requirements
 
-- Debian or Ubuntu-based Linux on x86-64, with i386 multiarch and a working 32-bit Vulkan driver.
+- Linux on x86-64 with a working 32-bit Vulkan driver. The installer detects the distribution:
+
+  | Distribution | Package manager | Status |
+  | --- | --- | --- |
+  | Debian, Ubuntu and derivatives | `apt` | Tested |
+  | Arch and derivatives | `pacman` | Supported, untested |
+  | Fedora | `dnf` | Supported, untested |
+  | openSUSE | `zypper` | Supported, untested |
+
 - An existing HymnRO folder containing `HymnRO.exe` and `HymnRO Patcher.exe`.
 - An X11 session or XWayland. Native Wayland operation has not been verified.
 - Enough disk space for the game, Proton runners and WebView2 runtime.
 - Internet access for the initial setup and game updates.
 
-Setup uses `apt` for system dependencies and may request administrator authorization. It downloads
+Setup uses the distribution's package manager for system dependencies and may request administrator authorization. It downloads
 umu-launcher, Proton builds and the WebView2 runtime as needed.
 
 ## Getting started
@@ -40,8 +48,7 @@ update the configured path.
 - **Game Setup** opens the game's own resolution and graphics settings.
 - **Install HymnRO Runners** installs or repairs the compatibility environment.
 - **Check** verifies the installed components and graphics requirements.
-- **Show logs** reveals progress, diagnostic messages and prompt controls.
-- **Tools** contains the WebView2 profile reset, compatibility probes and Wine command utilities.
+
 
 When an NVIDIA GPU is detected, the launcher offers NVIDIA offload for the game client. Otherwise it
 prefers an integrated Vulkan GPU when one is detected.
@@ -76,12 +83,14 @@ sudo apt install python3-venv libxcb-cursor0
 packaging/package_appimage.sh
 ```
 
-The result is `dist/HymnRO-Linux-x86_64.AppImage`. The current launcher bundles Bash backends for
-installation and game operations; migrating those backends to Python is in progress.
+The result is `dist/HymnRO-Linux-x86_64.AppImage`. Installation, the preflight check and game
+operations run as Python backends inside the same program
+(`hymnro_launcher.py --backend setup|play`), so no shell scripts are bundled. Run the tests with
+`python3 -m unittest discover -s tests`.
 
 ## Version and credits
 
-Launcher version: **1.0.2**.
+Launcher version: **1.1.0**.
 
 The original Linux installation and run scripts were created by
 [Dundell2](https://github.com/ETomberg391). The launcher and subsequent development are maintained

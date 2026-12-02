@@ -55,8 +55,7 @@ def run_split_session(
                 break
             code = patcher.poll()
             if code is not None:
-                if code != 0:
-                    raise RuntimeError(f"Patcher exited with status {code}")
+                # Wine reports odd statuses when the window is simply closed; only the log says whether it updated
                 if not _updates_pending(patch_log, position):
                     backend.report("Patcher closed.")
                     return 0

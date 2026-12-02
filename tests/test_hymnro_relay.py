@@ -58,6 +58,14 @@ class RelayTests(unittest.TestCase):
             backend.stop_patcher.assert_called_once()
             backend.start_client.assert_not_called()
 
+    def test_closing_patcher_with_a_nonzero_wine_status_is_still_a_normal_close(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            backend = Mock()
+            backend.find_client.return_value = None
+            backend.start_patcher.return_value.poll.return_value = 1
+            self.assertEqual(run_split_session(backend, Path(temporary) / "patch.log"), 0)
+            backend.start_client.assert_not_called()
+
     def test_update_restart_requires_new_pending_log_entry(self):
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / "patch.log"

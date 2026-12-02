@@ -16,7 +16,7 @@ mkdir -p "$DIST_DIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib/hymnro" "$APPDIR/usr/share/applications" \
   "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/hymnro"
 
-for source_file in scripts/run_hymnro.sh scripts/installer_hymnro_debian.sh src/hymnro_launcher.py; do
+for source_file in src/hymnro_launcher.py src/hymnro_setup.py src/hymnro_play.py; do
   if [ ! -f "$ROOT/$source_file" ]; then
     echo "Missing required source file: $ROOT/$source_file" >&2
     exit 1
@@ -58,8 +58,9 @@ fi
 
 "$PYTHON" -m PyInstaller --noconfirm --clean --onedir \
   --name hymnro-linux-launcher \
-  --add-data "$ROOT/scripts/run_hymnro.sh:." \
-  --add-data "$ROOT/scripts/installer_hymnro_debian.sh:." \
+  --paths "$ROOT/src" \
+  --hidden-import hymnro_setup \
+  --hidden-import hymnro_play \
   --distpath "$BUILD_DIR/dist" \
   --workpath "$BUILD_DIR/work" \
   --specpath "$BUILD_DIR/spec" \
@@ -69,8 +70,6 @@ cp -a "$BUILD_DIR/dist/hymnro-linux-launcher/." "$APPDIR/usr/lib/hymnro/"
 mkdir -p "$APPDIR/usr/lib/hymnro/_internal"
 cp -L "$XCB_CURSOR_LIB" "$APPDIR/usr/lib/hymnro/_internal/"
 ln -s ../lib/hymnro/hymnro-linux-launcher "$APPDIR/usr/bin/hymnro-linux-launcher"
-cp "$ROOT/scripts/run_hymnro.sh" "$APPDIR/usr/share/hymnro/"
-cp "$ROOT/scripts/installer_hymnro_debian.sh" "$APPDIR/usr/share/hymnro/"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash

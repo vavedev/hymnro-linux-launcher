@@ -8,9 +8,8 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'EOF'
 Usage: scripts/run_hymnro_gui.sh
 
-Launch the HymnRO PyQt6 desktop launcher. The GUI wraps:
-  scripts/installer_hymnro_debian.sh
-  scripts/run_hymnro.sh
+Launch the HymnRO PyQt6 desktop launcher. Installing, checking and playing run in the same
+program: `src/hymnro_launcher.py --backend setup|play ...` (see src/hymnro_setup.py, src/hymnro_play.py).
 EOF
   exit 0
 fi

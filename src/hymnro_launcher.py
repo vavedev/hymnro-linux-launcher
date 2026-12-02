@@ -9,16 +9,12 @@ import shutil
 import sys
 from pathlib import Path
 
-from hymnro_profile import reset_profile
-from hymnro_wine import prepare_wine_command
 
 from PyQt6.QtCore import QProcess, QProcessEnvironment, QSize, QTimer, Qt
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QFileDialog,
     QDialog,
-    QFormLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -38,11 +34,14 @@ from PyQt6.QtWidgets import (
 
 FROZEN = hasattr(sys, "_MEIPASS")
 ROOT = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parent.parent
-SCRIPTS = ROOT if FROZEN else ROOT / "scripts"
-RUNNER = SCRIPTS / "run_hymnro.sh"
-INSTALLER = SCRIPTS / "installer_hymnro_debian.sh"
 CONF = Path(os.environ.get("HYMNRO_CONF", Path.home() / ".config/hymnro/linux.env"))
-VERSION = "1.0.2"
+VERSION = "1.1.0"
+
+
+def backend_command(name, args):
+    """argv that runs a Python backend through this program, frozen or from source."""
+    base = [sys.executable] if FROZEN else [sys.executable, str(Path(__file__).resolve())]
+    return [*base, "--backend", name, *args]
 
 
 class ProcessRunner:
@@ -55,11 +54,13 @@ class ProcessRunner:
         self.process = None
         self.process_group_id = None
         self.uses_setsid = False
+        self.stopping = False
 
     def start(self, args, *, cwd=None, env=None, isolate=False):
         if self.is_running():
             self.status.setText("Another command is still running")
             return
+        self.stopping = False
 
         self.append_log_line("$ " + " ".join(shlex.quote(arg) for arg in args))
         self.status.setText("Running...")
@@ -133,6 +134,7 @@ class ProcessRunner:
 
     def stop(self):
         if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
+            self.stopping = True
             if self.process_group_id:
                 try:
                     os.killpg(self.process_group_id, signal.SIGTERM)
@@ -164,9 +166,7 @@ class HymnROLauncher(QMainWindow):
         super().__init__()
         self.setWindowTitle("HymnRO Linux Launcher")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
-        self.compact_window_size = QSize(900, 650)
-        self.expanded_window_size = QSize(1000, 700)
-        self.setFixedSize(self.compact_window_size)
+        self.setFixedSize(QSize(900, 600))
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -183,11 +183,11 @@ class HymnROLauncher(QMainWindow):
         self.status = QLabel("Ready")
         self.status.setObjectName("status")
 
+        # Never shown: command output is parsed for progress and prompts only.
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.log.setMaximumBlockCount(10000)
-        self.logs_visible = False
         self.expected_gpu_description = "Checking…"
         self.process_runner = ProcessRunner(
             self.log,
@@ -214,7 +214,6 @@ class HymnROLauncher(QMainWindow):
 
         self.tabs = QTabWidget()
         self.launcher_tab_index = self.tabs.addTab(self.build_launch_tab(), "Launcher")
-        self.tabs.addTab(self.build_tools_tab(), "Tools")
         self.tabs.addTab(self.build_about_tab(), "About")
         layout.addWidget(self.tabs, 1)
         layout.addWidget(self.status)
@@ -393,6 +392,12 @@ class HymnROLauncher(QMainWindow):
         self.install_progress.setVisible(False)
         actions_layout.addWidget(self.install_progress)
 
+        stop = QPushButton("Stop Command")
+        stop.clicked.connect(self.stop)
+        stop.setMinimumHeight(30)
+        actions_layout.addWidget(stop)
+        self.stop_buttons.append(stop)
+
         actions_layout.addStretch()
         columns.addWidget(actions_panel, 1)
 
@@ -453,114 +458,6 @@ class HymnROLauncher(QMainWindow):
         requirements_layout.addStretch()
         columns.addWidget(requirements_panel, 1)
         layout.addLayout(columns, 1)
-
-        self.log_panel = QFrame()
-        self.log_panel.setObjectName("launcherPanel")
-        log_panel_layout = QVBoxLayout(self.log_panel)
-        log_panel_layout.setContentsMargins(14, 12, 14, 12)
-        log_panel_layout.setSpacing(10)
-
-        log_header = QHBoxLayout()
-        log_header.setSpacing(10)
-        log_title = QLabel("Command logs")
-        log_title.setStyleSheet("font-weight: 700;")
-        log_header.addWidget(log_title)
-        log_header.addStretch()
-        clear = QPushButton("Clear")
-        clear.clicked.connect(self.log.clear)
-        clear.setMinimumSize(72, 36)
-        respond = QPushButton("Respond")
-        respond.setToolTip("Answer the current installer or command prompt.")
-        respond.clicked.connect(self.open_prompt_dialog)
-        respond.setMinimumSize(90, 36)
-        stop = QPushButton("Stop Command")
-        stop.clicked.connect(self.stop)
-        stop.setMinimumSize(126, 36)
-        log_header.addWidget(clear)
-        log_header.addWidget(respond)
-        log_header.addWidget(stop)
-        log_panel_layout.addLayout(log_header)
-        self.stop_buttons.append(stop)
-        self.input_controls.append(respond)
-
-        self.log.setMinimumHeight(118)
-        self.log.setMaximumHeight(180)
-        log_panel_layout.addWidget(self.log)
-        self.log_panel.setVisible(False)
-        layout.addWidget(self.log_panel)
-
-        logs_toggle_layout = QHBoxLayout()
-        logs_toggle_layout.addStretch()
-        self.logs_toggle_button = QPushButton("Show logs")
-        self.logs_toggle_button.clicked.connect(self.toggle_logs)
-        logs_toggle_layout.addWidget(self.logs_toggle_button)
-        layout.addLayout(logs_toggle_layout)
-        return page
-
-    def build_tools_tab(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
-
-        reset = QPushButton("Reset WebView2 profile")
-        reset.clicked.connect(self.reset_profile)
-        wine = QPushButton("Run Wine command...")
-        wine.clicked.connect(self.wine_command)
-        stop = QPushButton("Stop current command")
-        stop.clicked.connect(self.stop)
-        for button in (reset, wine, stop):
-            button.setMinimumHeight(38)
-            layout.addWidget(button)
-
-        form = QFormLayout()
-        self.probe_runner = QLineEdit(self.config_value("HYMNRO_CLIENT_RUNNER"))
-        self.probe_runner.setPlaceholderText("Path to Proton runner directory")
-        browse_runner = QPushButton("Browse...")
-        browse_runner.clicked.connect(self.choose_probe_runner)
-        runner_row = QHBoxLayout()
-        runner_row.addWidget(self.probe_runner, 1)
-        runner_row.addWidget(browse_runner)
-        form.addRow("Probe runner:", runner_row)
-
-        probe_buttons = QHBoxLayout()
-        render = QPushButton("WebView2 render probe")
-        render.clicked.connect(self.render_test)
-        gepard = QPushButton("Gepard compatibility probe")
-        gepard.clicked.connect(self.gepard_test)
-        probe_buttons.addWidget(render)
-        probe_buttons.addWidget(gepard)
-        layout.addLayout(form)
-        layout.addLayout(probe_buttons)
-
-        token_form = QFormLayout()
-        self.token_file = QLineEdit()
-        self.token_file.setPlaceholderText("Select a captured launch file")
-        browse_token = QPushButton("Browse...")
-        browse_token.clicked.connect(self.choose_token_file)
-        token_row = QHBoxLayout()
-        token_row.addWidget(self.token_file, 1)
-        token_row.addWidget(browse_token)
-        token_form.addRow("Client launch file:", token_row)
-        replay = QPushButton("Replay captured client launch")
-        replay.clicked.connect(self.replay_client)
-        layout.addLayout(token_form)
-        layout.addWidget(replay)
-        self.command_controls.extend(
-            (
-                reset,
-                wine,
-                browse_runner,
-                self.probe_runner,
-                render,
-                gepard,
-                browse_token,
-                self.token_file,
-                replay,
-            )
-        )
-        self.stop_buttons.append(stop)
-        layout.addStretch()
         return page
 
     def build_about_tab(self):
@@ -610,7 +507,7 @@ class HymnROLauncher(QMainWindow):
             "<ul>"
             "<li>Install or repair runners, prefixes, WebView2, and compatibility settings.</li>"
             "<li>Check requirements, probe WebView2 and Gepard, and reset the WebView2 profile.</li>"
-            "<li>Follow setup progress, logs, prompts, and running commands.</li>"
+            "<li>Follow setup progress, prompts, and running commands.</li>"
             "</ul>"
         )
         features.setTextFormat(Qt.TextFormat.RichText)
@@ -680,8 +577,6 @@ class HymnROLauncher(QMainWindow):
             f"Launcher Proton: {launcher_runner or '(not configured)'}\n"
             f"Expected GPU: {self.expected_gpu_description}\numu-run: {umu}"
         )
-        if hasattr(self, "probe_runner"):
-            self.probe_runner.setText(client_runner)
         self.update_install_button_text()
         self.update_action_states()
 
@@ -787,60 +682,13 @@ class HymnROLauncher(QMainWindow):
 
     def run_script(self, args):
         self.tabs.setCurrentIndex(self.launcher_tab_index)
-        if not RUNNER.is_file():
-            self.log.appendPlainText(f"Launcher script not found: {RUNNER}")
-            self.expected_gpu_description = "Unavailable (runner script missing)"
-            self.refresh_status()
-            if self.requirement_check_pending:
-                self.requirement_check_pending = False
-                self.check_button.setText("Check")
-                for key, state in self.requirement_labels.items():
-                    if key == "overall":
-                        continue
-                    state.setText("Not checked")
-                    state.setStyleSheet("color: #b7c1cc;")
-                    state.setToolTip("The preflight script is unavailable.")
-                self.set_requirement_status(
-                    "overall", False, f"Launcher script not found: {RUNNER}"
-                )
-                self.update_install_button_text()
-                self.status.setText("Preflight script is missing")
-            return
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.command_activity_buffer = ""
-        self.process_runner.start(["bash", str(RUNNER), *args])
-
-    def toggle_logs(self):
-        self.logs_visible = not self.logs_visible
-        self.log_panel.setVisible(self.logs_visible)
-        self.logs_toggle_button.setText("Hide logs" if self.logs_visible else "Show logs")
-        target_size = (
-            self.expanded_window_size if self.logs_visible else self.compact_window_size
-        )
-        if self.logs_visible:
-            screen = self.screen() or QApplication.primaryScreen()
-            if screen:
-                available = screen.availableGeometry()
-                target_size = QSize(
-                    min(
-                        target_size.width(),
-                        max(self.compact_window_size.width(), available.width() - 32),
-                    ),
-                    min(
-                        target_size.height(),
-                        max(self.compact_window_size.height(), available.height() - 40),
-                    ),
-                )
-        self.setFixedSize(target_size)
-        self.center_on_screen()
+        self.process_runner.start(backend_command("play", args), isolate=True)
 
     def install(self):
         self.tabs.setCurrentIndex(self.launcher_tab_index)
-        if not INSTALLER.is_file():
-            self.log.appendPlainText(f"Installer script not found: {INSTALLER}")
-            self.status.setText("Installer script is missing")
-            return
         args = ["--no-run"]  # the GUI runs its own check afterwards
         game_dir = self.detect_game_directory()
         if game_dir:
@@ -858,7 +706,7 @@ class HymnROLauncher(QMainWindow):
         self.install_progress.setFormat("")
         self.install_progress_status.setVisible(True)
         self.install_progress.setVisible(True)
-        self.process_runner.start(["bash", str(INSTALLER), *args])
+        self.process_runner.start(backend_command("setup", args), isolate=True)
         if self.process_runner.is_running():
             self.status.setText("Installing HymnRO runners…")
 
@@ -915,50 +763,6 @@ class HymnROLauncher(QMainWindow):
             return
         self.check()
 
-    def reset_profile(self):
-        self.tabs.setCurrentIndex(self.launcher_tab_index)
-        if self.process_runner.is_running() or self.active_hymnro_processes():
-            self.status.setText("Close HymnRO before resetting the WebView2 profile")
-            return
-        prefix = self.config_value("HYMNRO_LAUNCHER_PFX")
-        if not prefix:
-            self.status.setText("Launcher prefix is not configured")
-            self.log.appendPlainText("Cannot reset WebView2 profile: launcher prefix is not configured.")
-            return
-        try:
-            parked = reset_profile(Path(prefix))
-        except (OSError, RuntimeError) as error:
-            self.log.appendPlainText(f"Could not reset WebView2 profile: {error}")
-            self.status.setText("WebView2 profile reset failed; see logs")
-            return
-        self.log.appendPlainText(f"WebView2 profile parked in {parked}")
-        self.log.appendPlainText("The patcher will create a new profile on its next start.")
-        self.status.setText("WebView2 profile reset")
-
-    def wine_command(self):
-        text, accepted = QInputDialog.getText(
-            self, "Wine command", "Command and arguments:", text="winecfg"
-        )
-        if accepted and text.strip():
-            self.tabs.setCurrentIndex(self.launcher_tab_index)
-            config = {
-                key: self.config_value(key)
-                for key in (
-                    "HYMNRO_GAME", "HYMNRO_LAUNCHER_RUNNER", "HYMNRO_LAUNCHER_PFX",
-                    "HYMNRO_UMU", "HYMNRO_WV2_FOLDER",
-                )
-            }
-            try:
-                args, game, env = prepare_wine_command(config, shlex.split(text), os.environ)
-            except (OSError, ValueError) as error:
-                self.log.appendPlainText(f"Could not start Wine command: {error}")
-                self.status.setText("Wine command failed; see logs")
-                return
-            self.prompt_buffer = ""
-            self.last_prompt = ""
-            self.command_activity_buffer = ""
-            self.process_runner.start(args, cwd=game, env=env, isolate=True)
-
     def stop(self):
         self.process_runner.stop()
 
@@ -1012,8 +816,7 @@ class HymnROLauncher(QMainWindow):
                 self.install_progress.setValue(total)
                 self.install_progress.setFormat(f"All {total} stages complete")
             self.install_progress_status.setText(
-                "Installation complete; starting the launcher…" if "starting run_hymnro" in line
-                else "Installation complete."
+                "Installation complete."
             )
             self.status.setText(self.install_progress_status.text())
             self.install_progress_active = False
@@ -1166,7 +969,7 @@ class HymnROLauncher(QMainWindow):
             return
 
         if line.startswith("vulkan "):
-            if any(term in line for term in ("32-bit ICD:", "NO 32-bit ICD", "no /usr/lib/i386-linux-gnu")):
+            if any(term in line for term in ("32-bit ICD:", "NO 32-bit ICD", "no 32-bit library directory")):
                 finish(
                     "vulkan",
                     "32-bit ICD:" in line and "NO 32-bit ICD" not in line,
@@ -1325,6 +1128,17 @@ class HymnROLauncher(QMainWindow):
                 )
         check_after_install = self.install_check_pending
         self.install_check_pending = False
+        if (
+            exit_code not in (0, -15, -9, 143, 137)
+            and not self.requirement_check_pending
+            and not self.process_runner.stopping
+        ):
+            tail = "\n".join(self.log.toPlainText().strip().splitlines()[-12:])
+            QMessageBox.warning(
+                self,
+                "Command failed",
+                f"The command exited with code {exit_code}.\n\n{tail}",
+            )
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.refresh_status()
@@ -1485,33 +1299,17 @@ class HymnROLauncher(QMainWindow):
         )
         self.update_install_button_text()
 
-    def choose_probe_runner(self):
-        path = QFileDialog.getExistingDirectory(self, "Choose Proton runner")
-        if path:
-            self.probe_runner.setText(path)
-
-    def choose_token_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Choose captured launch file")
-        if path:
-            self.token_file.setText(path)
-
-    def replay_client(self):
-        path = self.token_file.text().strip()
-        if path:
-            self.run_script(["--client", path])
-
-    def render_test(self):
-        path = self.probe_runner.text().strip()
-        if path:
-            self.run_script(["--render-test", path])
-
-    def gepard_test(self):
-        path = self.probe_runner.text().strip()
-        if path:
-            self.run_script(["--gepard-test", path])
 
 
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--backend":
+        if sys.argv[2] == "setup":
+            from hymnro_setup import main as setup_main
+            sys.exit(setup_main(sys.argv[3:]))
+        if sys.argv[2] == "play":
+            from hymnro_play import main as play_main
+            sys.exit(play_main(sys.argv[3:]))
+        sys.exit(f"unknown backend {sys.argv[2]!r}")
     app = QApplication(sys.argv)
     app.setApplicationName("HymnRO Linux Launcher")
     window = HymnROLauncher()
