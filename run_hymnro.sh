@@ -5,6 +5,7 @@
 #   ./run_hymnro.sh                 play: patcher (Wine 11 prefix), then the game client (Wine 10
 #                                   prefix), handing the SSO token from one to the other
 #   ./run_hymnro.sh --ui            patcher UI only (login, SETUP, "Run")
+#   ./run_hymnro.sh --setup         open Setup.exe / opensetup.exe in the client prefix
 #   ./run_hymnro.sh --patch         update only: patcher runs, HymnPatch.log is watched, the
 #                                    wine tree is torn down once the log settles (no login)
 #   ./run_hymnro.sh --client FILE   replay a captured launch: FILE holds "token userid", i.e. the
@@ -30,6 +31,7 @@
 #                                    ignored and no port opens - kept for future runtimes.
 #   ./run_hymnro.sh --wine CMD…     run a wine command in the launcher prefix (winecfg,
 #                                    regedit, reg, cmd …), through umu
+#   ./run_hymnro.sh --nvidia        request NVIDIA PRIME offload and filter DXVK to the NVIDIA GPU
 #
 # Two builds, two prefixes: gepard.dll rejects Wine 11 (the client needs Wine 10 or older) while the
 # patcher's WebView2 page has only ever been seen painting on a Wine 11 build (dwproton-11.0-17).
@@ -58,6 +60,8 @@ WV2_FOLDER=${HYMNRO_WV2_FOLDER:-}
 RELAY=${HYMNRO_RELAY:-1}
 MODE=play
 DEVTOOLS_ARGS=""
+NVIDIA_ENV=()
+NVIDIA_ACTIVE=0
 MEASURER=''    # what --render-test measures with; set by pick_measurer
 PFX_JOBS=''    # pids of the backgrounded pfx_run launches; kill_pfx ends these too
 
@@ -77,6 +81,7 @@ fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --ui)         MODE=ui ;;
+    --setup)      MODE=setup ;;
     --patch)      MODE=patch ;;
     --client)     MODE=client; tokenfile=$2; shift ;;
     --check)      MODE=check ;;
@@ -85,6 +90,42 @@ while [ $# -gt 0 ]; do
     --render-test) MODE=render; cand=${2:?usage: --render-test <proton-dir>}; shift ;;
     --single)     RELAY=0 ;;
     --devtools)   DEVTOOLS_ARGS="--remote-debugging-port=${HYMNRO_DEVTOOLS_PORT:-9222} --remote-allow-origins=*" ;;
+    --nvidia)
+      missing_nvidia_libs=()
+      compgen -G '/usr/lib/i386-linux-gnu/libGLX_nvidia.so*' >/dev/null ||
+        missing_nvidia_libs+=(libGLX_nvidia.so)
+      if [ ${#missing_nvidia_libs[@]} -gt 0 ]; then
+        nvidia_version=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+        nvidia_branch=${nvidia_version%%.*}
+        echo "--nvidia needs 32-bit NVIDIA driver libraries, missing: ${missing_nvidia_libs[*]}" >&2
+        if [ -n "$nvidia_branch" ]; then
+          echo "install the matching package, e.g. libnvidia-gl-${nvidia_branch}:i386" >&2
+        else
+          echo "install the matching libnvidia-gl-<version>:i386 package" >&2
+        fi
+        echo "Host nvidia-smi/vulkaninfo results do not confirm 32-bit driver support." >&2
+        exit 1
+      fi
+      NVIDIA_ENV=(__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia
+        __VK_LAYER_NV_optimus=NVIDIA_only PROTON_USE_XALIA=0)
+      nvidia_provider=${HYMNRO_NVIDIA_PROVIDER:-}
+      if [ -z "$nvidia_provider" ] && command -v xrandr >/dev/null 2>&1; then
+        nvidia_provider=$(xrandr --listproviders 2>/dev/null |
+          sed -n 's/.*name:\(NVIDIA[^[:space:]]*\).*/\1/p' | head -1)
+      fi
+      if [ -n "$nvidia_provider" ]; then
+        NVIDIA_ENV+=(__NV_PRIME_RENDER_OFFLOAD_PROVIDER="$nvidia_provider")
+        echo "NVIDIA PRIME offload provider: $nvidia_provider"
+      fi
+      nvidia_device=${HYMNRO_NVIDIA_DEVICE:-}
+      if [ -z "$nvidia_device" ] && command -v nvidia-smi >/dev/null 2>&1; then
+        nvidia_device=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
+      fi
+      if [ -n "$nvidia_device" ]; then
+        NVIDIA_ENV+=(DXVK_FILTER_DEVICE_NAME="$nvidia_device")
+        echo "DXVK device filter: $nvidia_device"
+      fi
+      ;;
     --wine)       MODE=wine; shift; break ;;
     -h|--help)    awk 'NR>1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *)            echo "unknown option $1" >&2; exit 1 ;;
@@ -94,6 +135,11 @@ done
 
 [ -n "$DEVTOOLS_ARGS" ] &&
   echo "patcher Chromium on http://127.0.0.1:${HYMNRO_DEVTOOLS_PORT:-9222}/ (chrome://inspect)"
+if [ "$MODE" = play ] && [ "$RELAY" = 0 ] && [ ${#NVIDIA_ENV[@]} -gt 0 ]; then
+  echo "--nvidia cannot be used with --single: the patcher and client share one Wine launch." >&2
+  echo "Use the default token-relay mode so only HymnRO.exe is launched with NVIDIA offload." >&2
+  exit 1
+fi
 mkdir -p "$LOGS"
 
 # HYMNRO_WV2_TEST_FOLDER overrides the configured runtime for probing (Windows path, e.g. a
@@ -131,7 +177,9 @@ reset_profile() { # park the launcher's WebView2 (Chromium) profile
 }
 umu_run() { # umu_run <proton-dir> <prefix-root> <verb> <args...>
   local runner=$1 prefix=$2 verb=$3; shift 3
-  ( cd "$GAME" && WINEPREFIX=$prefix STEAM_COMPAT_DATA_PATH=$prefix \
+  local -a gpu_env=()
+  [ "$NVIDIA_ACTIVE" = 1 ] && gpu_env=("${NVIDIA_ENV[@]}")
+  ( cd "$GAME" && env "${gpu_env[@]}" WINEPREFIX="$prefix" STEAM_COMPAT_DATA_PATH="$prefix" \
       STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam \
       PROTONPATH=$runner GAMEID=umu-0 PROTON_VERB=$verb \
       WINEDLLOVERRIDES="winemenubuilder.exe=d${HYMNRO_DLL_OVERRIDES:+,$HYMNRO_DLL_OVERRIDES}" \
@@ -589,10 +637,24 @@ start_patcher() { # start_patcher <runner> <prefix> -> backgrounds the patcher U
 
 case "$MODE" in
 check)   check; exit $? ;;
-gepard)  gepard_test "$cand"; exit $? ;;
+gepard)  NVIDIA_ACTIVE=1; gepard_test "$cand"; exit $? ;;
 render)  render_test "$cand"; exit $? ;;
 
 resetprofile) reset_profile; exit $? ;;
+
+setup)
+  setup_exe=''
+  for name in Setup.exe opensetup.exe OpenSetup.exe; do
+    if [ -f "$GAME/$name" ]; then setup_exe="$GAME/$name"; break; fi
+  done
+  [ -n "$setup_exe" ] || {
+    echo "no Setup.exe or opensetup.exe found in $GAME" >&2
+    exit 1
+  }
+  echo "starting HymnRO setup on $(basename "$CLIENT_RUNNER")"
+  NVIDIA_ACTIVE=1
+  pfx_run "$CLIENT_RUNNER" "$CLIENT_PFX" "$LOGS/setup.log" "$setup_exe"
+  ;;
 
 wine)
   umu_run "$LAUNCHER_RUNNER" "$LAUNCHER_PFX" run "$@"
@@ -623,6 +685,7 @@ client)
   shred -u "$tokenfile" 2>/dev/null || rm -f "$tokenfile"
   echo "starting HymnRO.exe on $(basename "$CLIENT_RUNNER")"
   echo "(this token came from HymnRO Patcher.exe; a client without one quits by itself)"
+  NVIDIA_ACTIVE=1
   pfx_run "$CLIENT_RUNNER" "$CLIENT_PFX" "$LOGS/client.log" \
       "$GAME/HymnRO.exe" 1rag1 "-t:$token" "$userid" G Ragnarok
   echo "client exited; tail:"; tail -5 "$LOGS/client.log"
@@ -687,6 +750,7 @@ play)
   kill_pfx "$LAUNCHER_RUNNER" "$LAUNCHER_PFX"
   sleep 3
   echo "relaunching the same command line on $(basename "$CLIENT_RUNNER") ..."
+  NVIDIA_ACTIVE=1
   pfx_run "$CLIENT_RUNNER" "$CLIENT_PFX" "$LOGS/client.log" "$GAME/HymnRO.exe" "${args[@]}"
   echo "client exited; log tail:"; tail -8 "$LOGS/client.log"
   ;;

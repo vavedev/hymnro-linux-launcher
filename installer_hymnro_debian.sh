@@ -28,8 +28,8 @@
 #
 # What it does, in order:
 #   1. refuses non-Debian/Ubuntu systems;
-#   2. installs the host packages Proton needs (idempotent); the probe packages are optional and
-#      never block setup;
+#   2. installs the host packages Proton needs (idempotent), including the matching 32-bit NVIDIA
+#      driver libraries when an NVIDIA driver is detected; probe packages never block setup;
 #   3. finds the game (drag-and-drop case: it is next to this script) or downloads it;
 #   4. downloads + sha512-verifies **both** Proton builds and checks each one's wine major
 #      against what its stage can run, then creates one prefix per stage;
@@ -182,6 +182,25 @@ for p in "${MULTI[@]}" "${I386[@]}"; do
     $SUDO apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
     note "$p not installable (package name differs on this release) - continuing"
 done
+NVIDIA_GL_I386=''
+if command -v nvidia-smi >/dev/null 2>&1; then
+  NVIDIA_DRIVER_VERSION=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
+  NVIDIA_DRIVER_BRANCH=${NVIDIA_DRIVER_VERSION%%.*}
+  if [ -n "$NVIDIA_DRIVER_BRANCH" ]; then
+    NVIDIA_GL_I386="libnvidia-gl-${NVIDIA_DRIVER_BRANCH}:i386"
+    if dpkg-query -W -f='${Status}' "$NVIDIA_GL_I386" 2>/dev/null | grep -q 'install ok installed'; then
+      ok "matching 32-bit NVIDIA driver package $NVIDIA_GL_I386 present"
+    elif [ -n "$SUDO" ]; then
+      note "NVIDIA detected; installing 32-bit driver libraries: $NVIDIA_GL_I386"
+      $SUDO apt-get install -y --no-install-recommends "$NVIDIA_GL_I386" ||
+        note "could not install $NVIDIA_GL_I386; install it manually to use --nvidia"
+    else
+      note "NVIDIA detected; install $NVIDIA_GL_I386 manually to use run_hymnro.sh --nvidia"
+    fi
+  else
+    note "nvidia-smi did not report a driver version; cannot select the matching 32-bit NVIDIA package"
+  fi
+fi
 if [ -e /dev/ntsync ]; then ok "/dev/ntsync present"; else note "/dev/ntsync absent (esync/fsync are used instead; optional)"; fi
 # Probe/diagnostic packages only: nothing that patches, logs in or plays needs them, so nothing
 # here can stop setup.

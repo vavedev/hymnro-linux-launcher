@@ -134,6 +134,7 @@ the game window appears (`HymnRO: Requiem of Dreams`).
 |---|---|
 | `run_hymnro.sh --check` | preflight report: runners + wine versions, prefixes, WebView2 files and env, appcompat pins **in each prefix**, ntsync, GPU, which measurement path `--render-test` will use. A Wine 11 client is reported as a failure and `play` refuses to start. Starts nothing |
 | `run_hymnro.sh --ui` | launcher window only (login, `SETUP`, news, `Run`) |
+| `run_hymnro.sh --setup` | open `Setup.exe` (or `opensetup.exe`) from the configured game folder in the client prefix |
 | `run_hymnro.sh --patch` | update only: runs the patcher, watches `HymnPatch.log`, tears the Wine tree down when the log settles |
 | `run_hymnro.sh --client FILE` | replay a launch the relay already captured (`FILE` holds `token userid`, token shredded after reading). Not a login shortcut — the patcher is the only source of a token |
 | `run_hymnro.sh --gepard-test DIR` | is that Proton build usable for `HymnRO.exe`? launches it with no arguments and watches for GEPard's rejection box (a small window titled `gepard.dll`) or an early death; exit 1 = rejected. Probe only — no token, no login |
@@ -141,6 +142,7 @@ the game window appears (`HymnRO: Requiem of Dreams`).
 | `run_hymnro.sh --reset-profile` | parks the launcher's WebView2 (Chromium) profile — the fast fix when the panel never fills in. Login survives: it lives in `…\HymnROPatcher\login.protected`, not in this profile |
 | `run_hymnro.sh --single` | run both stages in the client prefix, no token relay. Needs the WebView2 runtime inside `pfx/client` — `--check` reports whether it is there. Not the default: the patcher page has never been seen to paint on the Wine 10 client build |
 | `run_hymnro.sh --devtools` | asks WebView2 for a CDP port (currently ignored by this app — see [Known limits](#known-limits)) |
+| `run_hymnro.sh --nvidia` | request NVIDIA PRIME render offload for the game client, `--setup`, and `--gepard-test`; the patcher remains on its normal renderer. DXVK is forced to the first GPU reported by `nvidia-smi` (when available). Requires the matching 32-bit NVIDIA GLX/Vulkan ICD (`libGLX_nvidia.so.0`). Override the detected X provider or GPU model with `HYMNRO_NVIDIA_PROVIDER` or `HYMNRO_NVIDIA_DEVICE`. Cannot be combined with `--single` |
 | `run_hymnro.sh --wine CMD…` | run a Wine command in the launcher prefix (`winecfg`, `regedit`, `reg`, `cmd`), also through umu |
 
 Everything Wine-facing is one `umu-run` call: `PROTONPATH` is the chosen runner, `WINEPREFIX` =
@@ -259,6 +261,8 @@ Host packages the installer needs (it installs what is missing): `curl`, `ca-cer
 `libvulkan1:i386`, `mesa-vulkan-drivers:i386`, `libosmesa6:i386`, `libx11-6:i386`, `libgl1:i386`,
 `libncurses6:i386` and the native counterparts Proton's Wine links against (`libgnutls30`,
 `libgstreamer1.0-0`, `libgstreamer-plugins-base1.0-0`, `libopenal1`, `librtmp1`, `libpcre2-16-0`, …).
+When `nvidia-smi` detects an NVIDIA driver, the installer also installs the matching
+`libnvidia-gl-<driver-branch>:i386` package required by 32-bit Proton apps.
 
 **The 32-bit Vulkan ICD is not optional.** `HymnRO.exe` and `HymnRO Patcher.exe` are both 32-bit, so
 DXVK loads its driver from `/usr/lib/i386-linux-gnu` (`libvulkan_radeon.so`, `libvulkan_lvp.so`, or
@@ -292,7 +296,7 @@ leaves even those three untouched.
 | File | Purpose |
 |---|---|
 | `installer_hymnro_debian.sh` | one-shot setup (packages, **both** runners + their Wine-major check, prefixes, pins, WebView2, config) |
-| `run_hymnro.sh` | daily driver: play / `--ui` / `--patch` / `--client` / `--check` / `--gepard-test` / `--render-test` / `--reset-profile` / `--wine` / `--single` / `--devtools` |
+| `run_hymnro.sh` | daily driver: play / `--ui` / `--setup` / `--patch` / `--client` / `--check` / `--gepard-test` / `--render-test` / `--reset-profile` / `--wine` / `--single` / `--devtools` / `--nvidia` |
 | `hymnro-webview2-notes.md` | optional measurement log (per-build rendering numbers, runtime acquisition facts, Proton `pfx/` layout gotchas). Nothing reads it |
 
 Two files are the whole thing: the installer and the run script. The notes file is reading matter; neither
