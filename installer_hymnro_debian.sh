@@ -22,15 +22,14 @@
 #                       runtime into the client prefix too. Not the default, and not known to work
 #                       end to end: the patcher page has never painted on a wine 10 build.
 #   ./installer_hymnro_debian.sh --skip-probes
-#                       install nothing the diagnostics use (x11-utils, ffmpeg, python3, python-xlib,
-#                       no venv): run_hymnro.sh --render-test and --gepard-test then cannot run.
-#                       Play is unaffected - no Python is needed to patch, log in or run the client.
+#                       install nothing the diagnostics use (x11-utils, ffmpeg): run_hymnro.sh
+#                       --render-test and --gepard-test then cannot run. Play is unaffected.
 #   ./installer_hymnro_debian.sh --no-run     set up but do not start the game
 #
 # What it does, in order:
 #   1. refuses non-Debian/Ubuntu systems;
-#   2. installs the host packages Proton needs (idempotent); the probe/diagnostic packages are
-#      optional and never block setup - without Python --render-test measures with ffmpeg instead;
+#   2. installs the host packages Proton needs (idempotent); the probe packages are optional and
+#      never block setup;
 #   3. finds the game (drag-and-drop case: it is next to this script) or downloads it;
 #   4. downloads + sha512-verifies **both** Proton builds and checks each one's wine major
 #      against what its stage can run, then creates one prefix per stage;
@@ -66,7 +65,7 @@ WV2_EVERGREEN=https://go.microsoft.com/fwlink/p/?linkid=2124701
 SUDO=""
 RUN_AT_END=1
 RELAY=1                             # 0 = --single: one prefix (client), patcher and client together
-SKIP_PROBES=0                     # 1 = install no probe/diagnostic packages, no venv
+SKIP_PROBES=0                     # 1 = install no probe/diagnostic packages
 GAMEDIR=""
 WV2_SRC=""
 DOWNLOAD_DIR=""
@@ -189,12 +188,11 @@ if command -v vulkaninfo >/dev/null 2>&1; then
 else
   note "vulkan-tools not installed; skipping driver probe (install vulkan-tools to check)"
 fi
-# Probe/diagnostic packages only: nothing that patches, logs in or plays needs them, so nothing here
-# can stop setup, and --render-test falls back to ffmpeg + coreutils when there is no python3.
+# Probe/diagnostic packages only: nothing that patches, logs in or plays needs them, so nothing
+# here can stop setup.
 PROBE_PKGS=(x11-utils ffmpeg)
-PY_PKGS=(python3 python3-xlib python3-venv)
 if [ "$SKIP_PROBES" = 1 ]; then
-  note "--skip-probes: nothing probe-related is installed by this run - --render-test (and --gepard-test if xwininfo is absent) cannot work; play is unaffected"
+  note "--skip-probes: no probe packages installed - --render-test (and --gepard-test if xwininfo is absent) cannot work; play is unaffected"
   PROBE_NOTE="skipped (--skip-probes)"
 else
   if [ -n "$SUDO" ]; then
@@ -203,58 +201,25 @@ else
         $SUDO apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
         note "$p not installable (package name differs on this release) - continuing"
     done
-    # apt may be offline or the pocket may not carry these: python is a convenience here, so this
-    # loop has no MISSING list and no die - the ffmpeg path in run_hymnro.sh covers it.
-    for p in "${PY_PKGS[@]}"; do
-      dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' ||
-        $SUDO apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
-        note "$p not installable - --render-test will use the ffmpeg + coreutils count"
-    done
   else
     printf '  the probes need these (play does not); install them by hand:\n    sudo apt-get install -y --no-install-recommends %s\n' "${PROBE_PKGS[*]}"
-    note "python3 + python3-xlib are optional even for the probes: --render-test counts pixels with ffmpeg + coreutils when Python is missing"
-  fi
-  XV=$STATE/xvenv
-  if ! command -v python3 >/dev/null 2>&1; then
-    note "no python3: --render-test measures with ffmpeg + coreutils instead of wingrab.py - it still works, it just cannot raise the window first"
-  elif python3 -c 'import Xlib' 2>/dev/null; then
-    ok "python-xlib present (system python): wingrab.py raises the window before measuring"
-  elif [ -x "$XV/bin/python" ] && "$XV/bin/python" -c 'import Xlib' 2>/dev/null; then
-    ok "python-xlib present in $XV: wingrab.py raises the window before measuring"
-  elif python3 -m venv -h >/dev/null 2>&1; then
-    # Debian splits venv out of python3 (python3-venv, tried above); the run script looks in
-    # $STATE/xvenv as well as in system python, so a venv needs no root and no distro package.
-    note "no python-xlib: building $XV (python3 -m venv + pip install python-xlib) ..."
-    python3 -m venv "$XV" >/dev/null 2>&1 && "$XV/bin/pip" install -q python-xlib >/dev/null 2>&1 &&
-      ok "python-xlib installed in $XV" ||
-      note "python-xlib unavailable: --render-test falls back to the ffmpeg + coreutils count"
-  else
-    note "python3 cannot make a venv (apt-get install python3-venv): --render-test uses the ffmpeg + coreutils count"
   fi
   for t in xwininfo xprop ffmpeg; do
     command -v "$t" >/dev/null 2>&1 ||
       note "$t missing - the probes need it (x11-utils gives xwininfo + xprop; ffmpeg crops the screenshot)"
   done
-  # On a Wayland session the pixels have to come from the compositor: XGetImage on an XWayland window
-  # returns BadDrawable, so with no screenshot tool no probe can measure anything (ffmpeg cannot grab).
-  if [ -n "${WAYLAND_DISPLAY:-}" ] &&
-     ! { command -v cosmic-screenshot >/dev/null 2>&1 || command -v grim >/dev/null 2>&1; }; then
-    note "Wayland session with no cosmic-screenshot/grim: --render-test reports UNTESTED (it cannot measure)"
-  fi
-  # report the same choice run_hymnro.sh will make: system python first, then the venv, and
-  # python-xlib only decides whether wingrab.py can raise the window first.
-  pc='' px=''
-  for c in python3 "$XV/bin/python"; do
-    { command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; } || continue
-    pc=$c
-    "$c" -c 'import Xlib' 2>/dev/null && { px=1; break; }
-  done
-  if [ -n "$pc" ] && [ -f "$(dirname "$(realpath "$0")")/wingrab.py" ]; then
-    PROBE_NOTE="wingrab.py via $pc$([ -n "$px" ] && echo ' + python-xlib' || echo ', no python-xlib')"
-  elif command -v ffmpeg >/dev/null 2>&1; then
-    PROBE_NOTE='ffmpeg + coreutils colour count (no Python)'
+  # The pixels have to come from the compositor on Wayland (XGetImage on an XWayland window answers
+  # BadDrawable) and ffmpeg cannot grab by itself, so pick the tool the probe will actually use.
+  SHOT=''
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    command -v grim >/dev/null 2>&1 && SHOT=grim
+    [ -n "$SHOT" ] || { command -v cosmic-screenshot >/dev/null 2>&1 && SHOT=cosmic-screenshot; }
+  elif command -v import >/dev/null 2>&1; then SHOT='import (ImageMagick)'; fi
+  if [ -z "$SHOT" ]; then
+    note "no screenshot tool (Wayland needs grim or cosmic-screenshot, X11 needs ImageMagick's import): --render-test reports UNTESTED"
+    PROBE_NOTE='cannot measure pixels (no screenshot tool)'
   else
-    PROBE_NOTE='cannot measure pixels (no ffmpeg)'
+    PROBE_NOTE="xwininfo + $SHOT + ffmpeg colour count"
   fi
 fi
 

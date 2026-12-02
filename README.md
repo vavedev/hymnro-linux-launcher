@@ -85,16 +85,16 @@ Non-interactive form (already-downloaded client, pinned WebView2 folder):
 | `--launcher-runner NAME` / `--client-runner NAME` | change only the patcher's / only the client's build. Defaults: patcher `dwproton-11.0-17-x86_64` (Wine 11), client `GE-Proton10-22` (Wine 10) — i.e. the split. `NAME` is a `GE-Proton*` or `dwproton-*` release name; the installer reads the Wine major **inside** the runner and refuses a Wine 11 client, because GEPard rejects those |
 | `--runner NAME` | the **same** Proton build for both stages (still two prefixes, one per stage). Not the default and not known to work: a Wine 10 build leaves the launcher a flat panel, a Wine 11 build is refused for the client |
 | `--single` | one prefix for both stages (`HYMNRO_RELAY=0`): forces one build (the client's) and installs the WebView2 runtime into `pfx/client` as well. Kept because `run_hymnro.sh --single` exists — never made to work, since the patcher page does not paint on a Wine 10 build |
-| `--skip-probes` | install nothing the diagnostics use (no `x11-utils`, `ffmpeg`, `python3*`, no venv). `--render-test` / `--gepard-test` then cannot run; patching, login and the client need none of it |
+| `--skip-probes` | install nothing the diagnostics use (no `x11-utils`, `ffmpeg`). `--render-test` / `--gepard-test` then cannot run; patching, login and the client need neither of them |
 | `--no-run` | set up but do not start `run_hymnro.sh` at the end |
 | `HYMNRO_STATE` | where runners/prefixes/logs live (default `~/.local/share/hymnro`) |
 | `HYMNRO_CONF` | config file (default `~/.config/hymnro/linux.env`) |
 
 What the installer does, in order:
 
-1. checks the distro, installs host packages and enables i386 multiarch. The probe/diagnostic packages
-   (`x11-utils`, `ffmpeg`, `python3`, `python3-xlib`, `python3-venv`, with a `$HYMNRO_STATE/xvenv`
-   fallback) are optional and can never fail setup; `--skip-probes` leaves them out entirely;
+1. checks the distro, installs host packages and enables i386 multiarch. The probe packages
+   (`x11-utils`, `ffmpeg`) are optional and can never fail setup; `--skip-probes` leaves them out
+   entirely;
 2. locates the game folder (or downloads and unpacks it);
 3. downloads and **sha512-verifies both** Proton builds, reads the Wine major inside each one and
    refuses a Wine 11 client, then extracts them into `$HYMNRO_STATE/runners`;
@@ -229,7 +229,7 @@ replaying the launcher's own child process is the only route that does not modif
 
 Launcher page (`HymnRO Patcher.exe`), one runtime (`158.0.4370.45`, what the installer ships), same pins,
 same prefix recipe, Wine the only variable — measured 2026-12-01 evening with the probe fixed to use only
-`Map State: IsViewable` windows and to save the crop (`wingrab.py <id> --png page.png`):
+`Map State: IsViewable` windows and to save its crop (`--render-test <dir>` keeps `logs/render-crop.png`):
 
 | build (Wine) | launcher window | pixels inside it |
 |---|---|---|
@@ -264,22 +264,22 @@ Inside the prefixes: **nothing else**. No `.NET`, no VC++ redistributables, no w
 no DirectX install — the launcher is self-contained, the client ships its own `D3DX9_43.dll`, and
 DXVK comes with the Proton build.
 
-**No Python is required to play.** Patching, login, prefix setup and `--gepard-test` need none of it,
-and `python3` is deliberately not in the required package list. `--render-test` counts colours through
-`wingrab.py` when a `python3` exists (system, or `~/.local/share/hymnro/xvenv/bin/python`) and with
-ffmpeg + coreutils when it does not — same quantity, same thresholds, crop kept at
-`~/.local/share/hymnro/logs/render-crop.png`, and `--check` prints which path will be used. Both paths
-check the window rectangle against the desktop rectangle from `xwininfo -root` before cropping: this
+**No Python anywhere.** Nothing that installs, patches, logs in or plays touches it, and `--render-test`
+does not either: geometry from `xwininfo`, pixels from the compositor's screenshot tool, crop and colour
+count by `ffmpeg` + `od`. The crop is kept at `~/.local/share/hymnro/logs/render-crop.png` and `--check`
+names the tool it will measure with, or the tool that is missing.
+
+The window rectangle is checked against the desktop rectangle from `xwininfo -root` before cropping: this
 launcher habitually sits at `-620,-201`, and cropping the desktop beside it would otherwise read as a
-painted page (an output placed left of or above the primary one legitimately has negative coordinates,
-so only a rectangle that is not fully on the desktop is refused).
+painted page (an output placed left of or above the primary one legitimately has negative coordinates, so
+only a rectangle that is not fully on the desktop is refused).
 
 Optional: the [ntsync](https://github.com/Etsukara/ntsync) kernel module (`/dev/ntsync`) and
-`vulkan-tools` (so `--check` can probe the driver). Where `sudo` is available the diagnostics are
-installed too: `x11-utils` (`xwininfo`/`xprop`), `ffmpeg`, and `python3`/`python3-xlib` — the Xlib
-module only *raises* the window before measuring, and also works from a venv for distros that keep it
-out of the release pockets: `python3 -m venv ~/.local/share/hymnro/xvenv && ~/.local/share/hymnro/xvenv/bin/pip install python-xlib`.
-Use `--skip-probes` on a minimal or locked-down box and none of it is touched.
+`vulkan-tools` (so `--check` can probe the driver). Where `sudo` is available the two probe packages
+(`x11-utils` for `xwininfo`/`xprop`, `ffmpeg`) are installed too, and they can never fail setup. The
+screenshot tool is **not** installed for you: on Wayland the pixels need `grim` or `cosmic-screenshot`,
+under X11 they need ImageMagick's `import`, and the installer only reports when none of them is present.
+`--skip-probes` leaves even `x11-utils`/`ffmpeg` untouched.
 
 ## Files in this folder
 
@@ -288,11 +288,9 @@ Use `--skip-probes` on a minimal or locked-down box and none of it is touched.
 | `installer_hymnro_debian.sh` | one-shot setup (packages, **both** runners + their Wine-major check, prefixes, pins, WebView2, config) |
 | `run_hymnro.sh` | daily driver: play / `--ui` / `--patch` / `--client` / `--check` / `--gepard-test` / `--render-test` / `--reset-profile` / `--wine` / `--single` / `--devtools` |
 | `hymnro-webview2-notes.md` | optional measurement log (per-build rendering numbers, runtime acquisition facts, Proton `pfx/` layout gotchas). Nothing reads it |
-| `wingrab.py` | optional colour probe for `--render-test`, used only when a `python3` exists: rectangle via `xwininfo`, pixels via a compositor screenshot (`cosmic-screenshot`; add `grim` to `SHOT_TOOLS`) + ffmpeg crop, optional Xlib raise, never a fake "blank". `run_hymnro.sh` makes the same measurement with ffmpeg + coreutils, handling `grim`, ImageMagick `import` and `cosmic-screenshot`, so Python is not a dependency |
 
-Only the two scripts are needed to install and play: `wingrab.py` upgrades the `--render-test` probe
-when a Python exists, and the notes file is reading matter. Without them the probe falls back to
-ffmpeg + coreutils and `--check` says which path it will use.
+Two files are the whole thing: the installer and the run script. The notes file is reading matter; neither
+script reads it.
 
 Runtime state (created by the installer, not in this folder):
 `~/.local/share/hymnro/{runners,pfx,logs,downloads}` and `~/.config/hymnro/linux.env`.
@@ -346,17 +344,16 @@ Both Proton checksums are pinned in the installer and verified before extraction
 * **Pixel measurement depends on the session type.** On a Wayland session (COSMIC/Smithay here) the
    game's windows are XWayland windows: `XGetImage` on them returns `BadDrawable`, `COMPOSITE` is not
    advertised, and the X11 root window is empty, so every X11 screen-grab method silently returns a
-   blank image. `wingrab.py` measures through the compositor's own screenshot tool
-   (`cosmic-screenshot`; add `grim` to `SHOT_TOOLS` on other compositors) and prints `0` plus a
-   reason rather than a fake "blank". Under a native X11 session the direct `XGetImage` path is used
-   and no screenshot tool is needed.
+   blank image. `--render-test` therefore measures through the compositor's own screenshot tool — `grim`
+   or `cosmic-screenshot` on Wayland, ImageMagick's `import` under X11 — crops with ffmpeg, and prints `0`
+   plus a reason instead of a fake "blank" when no tool answers.
 * **The probe picks a window, and the wrong window reads as success.** The patcher puts up a 1432×776
   top-level that stays `IsUnMapped` under COSMIC while its 900×600 page window is `IsViewable`;
   screenshotting the unmapped one's rectangle photographs the desktop and returns ~22 000 colours — a
   confident "it paints" about a page nobody saw. `launcher_window` therefore filters on
-  `Map State: IsViewable`, `wingrab.py --png <file>` saves the crop, and the image, not the count, is the
-  verdict. Raising these windows also needs a `_NET_ACTIVE_WINDOW` request to the root: Xlib's own `Above`
-  request is ignored for XWayland windows.
+  `Map State: IsViewable`, and the saved crop — not the count — is the verdict. Nothing is raised or
+  focused before the grab, so a window buried under another one measures the covering pixels: put it
+  where you can see it first.
 * **Server-side launcher pin.** `token.php` rejects non-launcher clients, so the token handoff
   depends on the patcher keeping the same spawn command line. If the launcher changes its
   client invocation, `run_hymnro.sh` needs its capture pattern updated (it copies the argv verbatim

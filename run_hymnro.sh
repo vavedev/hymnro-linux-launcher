@@ -20,11 +20,11 @@
 #   ./run_hymnro.sh --render-test DIR
 #                                   does HymnRO Patcher.exe's WebView2 page paint under this
 #                                   Proton build? Launches the patcher in a probe prefix, measures
-#                                   the window's colours (>200 = painted, ~5 = blank). wingrab.py is
-#                                   used when a python3 exists; with no Python the same rectangle is
-#                                   cropped and counted by ffmpeg + coreutils, so the probe needs no
-#                                   Python at all. HYMNRO_WV2_TEST_FOLDER=<windows path> tests a
-#                                   runtime other than the configured one.
+#                                   the window's colours (>200 = painted, ~5 = blank): xwininfo for
+#                                   the rectangle, the compositor's screenshot tool for the pixels,
+#                                   ffmpeg + od to crop and count. No Python anywhere.
+#                                   HYMNRO_WV2_TEST_FOLDER=<windows path> tests a runtime other
+#                                   than the configured one.
 #   ./run_hymnro.sh --devtools      ask WebView2 for a CDP port on 127.0.0.1:9222. Measured: this
 #                                    app passes its own browser arguments, so the env var is
 #                                    ignored and no port opens - kept for future runtimes.
@@ -58,11 +58,11 @@ WV2_FOLDER=${HYMNRO_WV2_FOLDER:-}
 RELAY=${HYMNRO_RELAY:-1}
 MODE=play
 DEVTOOLS_ARGS=""
-MEASURER='' MEAS_PY=''    # what --render-test will measure with; set by pick_measurer
+MEASURER=''    # what --render-test measures with; set by pick_measurer
 
 # window probing: xwininfo (x11-utils) for geometry, a compositor screenshot for the pixels
-# (grim/cosmic-screenshot on Wayland, ImageMagick import on X11), ffmpeg to crop, then either
-# wingrab.py (python3; python-xlib only to raise the window) or od + sort to count colours.
+# (grim/cosmic-screenshot on Wayland, ImageMagick import on X11), ffmpeg to crop, od + sort to
+# count colours. Nothing is raised or focused: the crop is the screen exactly as it stands.
 
 # Wine is driven through umu-launcher only: no Heroic, no Lutris, no Steam.
 UMU=${HYMNRO_UMU:-}
@@ -72,8 +72,6 @@ if [ -z "$UMU" ]; then
   done
 fi
 [ -n "$UMU" ] || { echo "umu-run not found: install umu-launcher or set HYMNRO_UMU=<path>" >&2; exit 1; }
-# where these scripts live (run_hymnro.sh, wingrab.py); $0 is resolved before the cd below
-SELF=$(cd "$(dirname "$(readlink -f "$0")")" 2>/dev/null && pwd)
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -357,24 +355,23 @@ window_geom() { # <id> -> "x y w h" absolute position and size
     /^[[:space:]]*Width:/ {W=$2}   /^[[:space:]]*Height:/ {H=$2}
     END {print x+0, y+0, W+0, H+0}'
 }
-pick_measurer() { # -> MEASURER (what --render-test will use) + MEAS_PY (python3 for it, else '')
-  # Python is optional: with no python3 the same rectangle is measured by window_shot + count_pixels.
-  local c
-  MEAS_PY=''
-  if [ ! -f "$SELF/wingrab.py" ]; then
-    MEASURER="ffmpeg + coreutils (no wingrab.py in $SELF)"; return
-  fi
-  for c in python3 "$STATE/xvenv/bin/python"; do
-    { command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; } || continue
-    MEAS_PY=$c; MEASURER="wingrab.py via $c"
-    "$c" -c 'import Xlib' 2>/dev/null && { MEASURER="$MEASURER + python-xlib"; break; }
-  done
-  [ -n "$MEAS_PY" ] || MEASURER='ffmpeg + coreutils (no python3 on this box)'
+pick_measurer() { # -> MEASURER: the one measurement path, or what is missing from it
+  # Geometry from xwininfo, pixels from the compositor, crop + count by ffmpeg; all three are needed,
+  # so --check names the gap instead of promising a probe that cannot measure.
+  local shot=''
+  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    command -v grim >/dev/null 2>&1 && shot=grim
+    [ -n "$shot" ] || { command -v cosmic-screenshot >/dev/null 2>&1 && shot=cosmic-screenshot; }
+  elif command -v import >/dev/null 2>&1; then shot='import (ImageMagick)'; fi
+  if [ -z "$shot" ]; then
+    MEASURER='cannot measure: no screenshot tool (Wayland needs grim/cosmic-screenshot, X11 needs import)'
+  elif ! command -v xwininfo >/dev/null 2>&1; then MEASURER='cannot measure: xwininfo missing (x11-utils)'
+  elif ! command -v ffmpeg >/dev/null 2>&1; then MEASURER='cannot measure: ffmpeg missing'
+  else MEASURER="xwininfo + $shot + ffmpeg colour count"; fi
 }
 count_pixels() { # <png> [step] -> distinct colours, every <step>-th pixel, with ffmpeg + coreutils
-  # The same quantity wingrab.py counts - a lower bound taken from sampled pixels - so one threshold
-  # serves both. Sampling every 3rd pixel is denser than wingrab.py's x-and-y step of 2, so this
-  # number is never below what wingrab.py would report for the same image. ~0.4 s per 900x600.
+  # A lower bound from sampled pixels: every 3rd one, ~0.4 s per 900x600, and render_test's threshold
+  # is set for that sampling.
   local png=$1 step=${2:-3}
   [ -s "$png" ] || return 1
   command -v ffmpeg >/dev/null 2>&1 || return 1
@@ -392,7 +389,7 @@ desk_geom() { # the desktop rectangle as "x y w h", the same space window_geom r
     /^[[:space:]]*Width:/ {W=$2} /^[[:space:]]*Height:/ {H=$2}
     END {print x+0, y+0, W+0, H+0}'
 }
-window_shot() { # <window-id> <out.png> - that window's rectangle as a PNG, no Python involved
+window_shot() { # <window-id> <out.png> - that window's rectangle as a PNG
   # X11 reads a window's own pixels through ImageMagick; on Wayland/XWayland the window owns no
   # picture, so the compositor takes the shot and ffmpeg crops it - every grab has a timeout.
   local id=$1 out=$2 x y w h dx dy dW dH ox oy shot=$LOGS/.shot.png cropped=0 f
@@ -449,16 +446,10 @@ window_shot() { # <window-id> <out.png> - that window's rectangle as a PNG, no P
   else ffmpeg -y -loglevel error -i "$shot" -vf "crop=$w:$h:$ox:$oy" "$out" 2>/dev/null; rm -f "$shot"; fi
   [ -s "$out" ] || { echo "  ffmpeg produced no crop of ${w}x${h} at $x,$y" >&2; return 1; }
 }
-count_colours() { # <window-id> -> how much is inside that window's rectangle; see pick_measurer
+count_colours() { # <window-id> -> distinct colours inside that window's rectangle
   # Only a viewable window id and its own rectangle make the count mean anything; a failed grab
   # prints 0 with a reason on stderr, so render_test says UNTESTED rather than BLANK.
   local crop=$LOGS/render-crop.png
-  [ -n "${MEASURER:-}" ] || pick_measurer
-  if [ -n "$MEAS_PY" ]; then
-    "$MEAS_PY" "$SELF/wingrab.py" "$1" 2>"$LOGS/wingrab.err" | tail -1
-    [ -s "$LOGS/wingrab.err" ] && tail -1 "$LOGS/wingrab.err" >&2
-    return 0
-  fi
   window_shot "$1" "$crop" || { echo 0; return 1; }
   count_pixels "$crop" 3
 }
@@ -500,7 +491,7 @@ render_test() { # render_test <proton-dir> - does the patcher's WebView2 page ac
   printf 'launcher under %s, runtime: %s\n' "$(basename "$dir")" "${WV2_OVERRIDE:-$WV2_FOLDER}"
   pick_measurer
   echo "  measure: $MEASURER"
-  [ -n "$MEAS_PY" ] || echo "  crop:    $LOGS/render-crop.png - look at the image before believing the number"
+  echo "  crop:    $LOGS/render-crop.png - look at the image before believing the number"
   pfx_run "$dir" "$pfx" "$log" "$GAME/HymnRO Patcher.exe" &
   local id='' t ax ay aw ah cols best=0 n
   # wine 10 + the 109 runtime needs 5-9 minutes just to bring the window up (measured 2026-12-01),
