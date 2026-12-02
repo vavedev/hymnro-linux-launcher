@@ -63,7 +63,7 @@ refuses a Wine 11 client outright rather than installing one that dies at ~8 s.
 
 ```bash
 cd ~/Games/hymnro              # anywhere; the two scripts find each other
-./installer_hymnro_debian.sh
+scripts/installer_hymnro_debian.sh
 ```
 
 It is interactive, and idempotent — re-running it after a failure continues where it stopped.
@@ -71,7 +71,7 @@ It is interactive, and idempotent — re-running it after a failure continues wh
 Non-interactive form (existing client files, pinned WebView2 folder):
 
 ```bash
-./installer_hymnro_debian.sh \
+scripts/installer_hymnro_debian.sh \
     --dir     ~/Games/HymnRO/HymnRO \
     --webview2-dir "/path/to/EdgeWebView/Application/158.0.4370.45" \
     --no-run
@@ -108,7 +108,7 @@ What the installer does, in order:
 ## Run
 
 ```bash
-./run_hymnro.sh                # play: patcher on the Wine 11 build, then the client on Wine 10
+scripts/run_hymnro.sh                # play: patcher on the Wine 11 build, then the client on Wine 10
 ```
 
 ## Desktop launcher
@@ -116,21 +116,21 @@ What the installer does, in order:
 A PyQt6 desktop interface can run the same installer and launch operations:
 
 ```bash
-python3 -m pip install --user -r gui-requirements.txt
-./run_hymnro_gui.sh
+python3 -m pip install --user -r requirements.txt
+scripts/run_hymnro_gui.sh
 ```
 
 On Ubuntu/Debian, the distro package is simpler:
 
 ```bash
 sudo apt install python3-pyqt6
-./run_hymnro_gui.sh
+scripts/run_hymnro_gui.sh
 ```
 
 To add a system application-menu entry for the current user:
 
 ```bash
-./install_desktop_linux.sh
+packaging/install_desktop_linux.sh
 ```
 
 ## AppImage
@@ -139,9 +139,9 @@ To build a single-file Linux GUI bundle that includes Python and PyQt6:
 
 ```bash
 sudo apt install python3-venv
-./package_appimage.sh
-chmod +x HymnRO-Linux-x86_64.AppImage
-./HymnRO-Linux-x86_64.AppImage
+packaging/package_appimage.sh
+chmod +x dist/HymnRO-Linux-x86_64.AppImage
+dist/HymnRO-Linux-x86_64.AppImage
 ```
 
 The AppImage bundles the desktop interface and both Bash scripts. It does not bundle Proton,
@@ -223,7 +223,7 @@ the game window appears (`HymnRO: Requiem of Dreams`).
 | `run_hymnro.sh --reset-profile` | parks the launcher's WebView2 (Chromium) profile — the fast fix when the panel never fills in. Login survives: it lives in `…\HymnROPatcher\login.protected`, not in this profile |
 | `run_hymnro.sh --single` | run both stages in the client prefix, no token relay. Needs the WebView2 runtime inside `pfx/client` — `--check` reports whether it is there. Not the default: the patcher page has never been seen to paint on the Wine 10 client build |
 | `run_hymnro.sh --devtools` | asks WebView2 for a CDP port (currently ignored by this app — see [Known limits](#known-limits)) |
-| `run_hymnro.sh --nvidia` | use NVIDIA PRIME render offload for the game client, `--setup`, and `--gepard-test`; when omitted, a detected integrated Vulkan GPU is preferred via DXVK's device filter, falling back to DXVK's automatic selection if no integrated GPU is found. The patcher remains on its normal renderer. NVIDIA game-client launches use GE-Proton10-22 to avoid Gepard's debugger prompt; install it with `./installer_hymnro_debian.sh --client-runner GE-Proton10-22` if missing. When enabled, DXVK is filtered to the first GPU reported by `nvidia-smi` (when available). Requires the matching 32-bit NVIDIA GLX/Vulkan ICD (`libGLX_nvidia.so.0`). Override the detected X provider or GPU model with `HYMNRO_NVIDIA_PROVIDER` or `HYMNRO_NVIDIA_DEVICE`; override the integrated GPU name with `HYMNRO_INTEGRATED_GPU_DEVICE`. Cannot be combined with `--single` |
+| `run_hymnro.sh --nvidia` | use NVIDIA PRIME render offload for the game client, `--setup`, and `--gepard-test`; when omitted, a detected integrated Vulkan GPU is preferred via DXVK's device filter, falling back to DXVK's automatic selection if no integrated GPU is found. The patcher remains on its normal renderer. NVIDIA game-client launches use GE-Proton10-22 to avoid Gepard's debugger prompt; install it with `scripts/installer_hymnro_debian.sh --client-runner GE-Proton10-22` if missing. When enabled, DXVK is filtered to the first GPU reported by `nvidia-smi` (when available). Requires the matching 32-bit NVIDIA GLX/Vulkan ICD (`libGLX_nvidia.so.0`). Override the detected X provider or GPU model with `HYMNRO_NVIDIA_PROVIDER` or `HYMNRO_NVIDIA_DEVICE`; override the integrated GPU name with `HYMNRO_INTEGRATED_GPU_DEVICE`. Cannot be combined with `--single` |
 | `run_hymnro.sh --wine CMD…` | run a Wine command in the launcher prefix (`winecfg`, `regedit`, `reg`, `cmd`), also through umu |
 
 Everything Wine-facing is one `umu-run` call: `PROTONPATH` is the chosen runner, `WINEPREFIX` =
@@ -374,16 +374,19 @@ already available), or ImageMagick's `import` on X11. If no graphical session is
 installation is unavailable, `--check` reports the missing probe tools. `--skip-probes` leaves the
 probe packages and screenshot tool untouched.
 
-## Files in this folder
+## Repository layout
 
-| File | Purpose |
+| Path | Purpose |
 |---|---|
-| `installer_hymnro_debian.sh` | one-shot setup (packages, **both** runners + their Wine-major check, prefixes, pins, WebView2, config) |
-| `run_hymnro.sh` | daily driver: play / `--ui` / `--setup` / `--patch` / `--client` / `--check` / `--gepard-test` / `--render-test` / `--reset-profile` / `--wine` / `--single` / `--devtools` / `--nvidia` |
-| `hymnro-webview2-notes.md` | optional measurement log (per-build rendering numbers, runtime acquisition facts, Proton `pfx/` layout gotchas). Nothing reads it |
+| `scripts/installer_hymnro_debian.sh` | one-shot setup (packages, **both** runners + their Wine-major check, prefixes, pins, WebView2, config) |
+| `scripts/run_hymnro.sh` | daily driver: play / `--ui` / `--setup` / `--patch` / `--client` / `--check` / `--gepard-test` / `--render-test` / `--reset-profile` / `--wine` / `--single` / `--devtools` / `--nvidia` |
+| `scripts/run_hymnro_gui.sh` | starts the PyQt6 launcher from source |
+| `src/hymnro_launcher.py` | the desktop launcher |
+| `packaging/` | `package_appimage.sh` (build), `install_desktop_linux.sh`, the `.desktop` entry |
+| `assets/` | images |
+| `build/`, `dist/` | build scratch space and output (git-ignored); the AppImage is written to `dist/` |
 
-Two files are the whole thing: the installer and the run script. The notes file is reading matter; neither
-script reads it.
+The installer and the run script are the whole runtime; the launcher only wraps them.
 
 Runtime state (created by the installer, not in this folder):
 `~/.local/share/hymnro/{runners,pfx,logs,downloads}` and `~/.config/hymnro/linux.env`.
@@ -395,7 +398,7 @@ umu keeps its own state: `~/.local/share/umu` (`steamrt3`, `steamrt4`, `umu-shim
 | Symptom | Cause / fix |
 |---|---|
 | launcher window exists but is a flat navy/blank panel | the page is a **local** file (`%TEMP%\HymnROPatcher_Main_Skin\index.html`), so this is not a website failing to load — the window has no content. Measured 2026-12-01: the 900×600 launcher window is `IsViewable` and fully opaque but its pixels are one flat colour (`#153454`, 55-64 distinct colours in 540 000 px) on **both** the Wine 11 and the Wine 10 build, and the patch phase itself runs normally (`HymnPatch.log` advances). Not solved: see [Known limits](#known-limits) |
-| `terminate called after throwing an instance of 'dxvk::DxvkError'` — the patcher opens and closes immediately, no window | DXVK got no Vulkan device. `run_hymnro.sh --check` now separates the two causes: `vulkan 32-bit ICD: …` (empty on a fresh install — fix with `sudo apt-get install -y mesa-vulkan-drivers:i386`, or `libnvidia-gl-<version>:i386` on NVIDIA) and `vulkan device: …` (missing driver — check the GPU driver, and the lines above the throw in `~/.local/share/hymnro/logs/patcher.log`). Temporary way past it for the *patcher* only: `PROTON_USE_WINED3D=1 ./run_hymnro.sh --ui` (OpenGL path, no Vulkan; honoured by both runners) |
+| `terminate called after throwing an instance of 'dxvk::DxvkError'` — the patcher opens and closes immediately, no window | DXVK got no Vulkan device. `run_hymnro.sh --check` now separates the two causes: `vulkan 32-bit ICD: …` (empty on a fresh install — fix with `sudo apt-get install -y mesa-vulkan-drivers:i386`, or `libnvidia-gl-<version>:i386` on NVIDIA) and `vulkan device: …` (missing driver — check the GPU driver, and the lines above the throw in `~/.local/share/hymnro/logs/patcher.log`). Temporary way past it for the *patcher* only: `PROTON_USE_WINED3D=1 scripts/run_hymnro.sh --ui` (OpenGL path, no Vulkan; honoured by both runners) |
 | dialog: `Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException` | runtime missing in the **launcher** prefix, or `x86/EBWebView` absent (32-bit launcher). Re-run the installer with `--webview2-dir` |
 | `Prefix has an invalid version` | a prefix was opened by a different Proton build — one prefix per build, use `$HYMNRO_STATE/pfx/{client,launcher}` |
 | `A debugger has been found running in your system.` then client exits | that build is rejected by Gepard; put the client on GE-Proton 10-22 (`--gepard-test <dir>` to check a candidate) |

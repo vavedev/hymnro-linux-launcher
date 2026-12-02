@@ -1,3 +1,5 @@
 __pycache__/
 *.py[cod]
-.appimage-build/
+build/
+dist/
+*.AppImage
