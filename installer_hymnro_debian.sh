@@ -23,7 +23,7 @@
 #   ./installer_hymnro_debian.sh --skip-probes
 #                       install nothing the diagnostics use (x11-utils, ffmpeg): run_hymnro.sh
 #                       --render-test and --gepard-test then cannot run. Play is unaffected.
-#   ./installer_hymnro_debian.sh --no-run     set up but do not start the game
+#   ./installer_hymnro_debian.sh --no-run     set up without the post-install check; the game is never started by the installer
 #
 # What it does, in order:
 #   1. refuses non-Debian/Ubuntu systems;
@@ -34,7 +34,7 @@
 #      against what its stage can run, then creates one prefix per stage;
 #   5. puts the WebView2 runtime into the launcher prefix (both prefixes with --single) and pins
 #      the Win7 appcompat layer on both executables in both prefixes (Wine bug 58921);
-#   6. writes ~/.config/hymnro/linux.env, prints a report, and execs run_hymnro.sh.
+#   6. writes ~/.config/hymnro/linux.env, runs run_hymnro.sh --check, and stops: the game is started manually.
 #
 # Two wine majors, one per stage, measured with run_hymnro.sh --gepard-test / --render-test: Gepard
 # rejects wine 11+ and late wine 10 for the client, while the patcher's WebView2 page has only ever
@@ -671,12 +671,12 @@ ok "$CONF"
 }
 rm -f "$STATE"/wv2-*.reg
 
+priv_stop
+runner=$(dirname "$(realpath "$0")")/run_hymnro.sh
 if [ "$RUN_AT_END" = 1 ]; then
-  runner=$(dirname "$(realpath "$0")")/run_hymnro.sh
   [ -x "$runner" ] ||
-    die "setup is done, but run_hymnro.sh is not next to this script - it is the file that plays the game (the installer only writes $CONF); copy it here and run it, or re-run with --no-run"
-  say "setup complete - starting run_hymnro.sh"
-  priv_stop
-  exec "$runner"
+    die "setup is done, but run_hymnro.sh is not next to this script (the installer only writes $CONF); copy it here and run it with --check"
+  say "post-install check"
+  "$runner" --check || note "the check reported problems - fix them, then run: $runner --check"
 fi
-say "setup complete; run $(dirname "$(realpath "$0")")/run_hymnro.sh when you want to play"
+say "setup complete; the game is not started automatically - run $runner when you want to play"

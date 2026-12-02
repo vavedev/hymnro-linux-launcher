@@ -85,7 +85,7 @@ Non-interactive form (existing client files, pinned WebView2 folder):
 | `--runner NAME` | the **same** Proton build for both stages (still two prefixes, one per stage). Not the default and not known to work: a Wine 10 build leaves the launcher a flat panel, a Wine 11 build is refused for the client |
 | `--single` | one prefix for both stages (`HYMNRO_RELAY=0`): forces one build (the client's) and installs the WebView2 runtime into `pfx/client` as well. Kept because `run_hymnro.sh --single` exists — never made to work, since the patcher page does not paint on a Wine 10 build |
 | `--skip-probes` | install none of the diagnostic packages or screenshot tools (`x11-utils`, `ffmpeg`, `vulkan-tools`, and the session-appropriate screenshot tool). `--render-test` / `--gepard-test` and the Vulkan device test then cannot run; patching, login and the client need none of them |
-| `--no-run` | set up but do not start `run_hymnro.sh` at the end |
+| `--no-run` | skip the automatic `run_hymnro.sh --check` after setup. The installer never starts the game; launch it yourself afterwards |
 | `HYMNRO_STATE` | where runners/prefixes/logs live (default `~/.local/share/hymnro`) |
 | `HYMNRO_CONF` | config file (default `~/.config/hymnro/linux.env`) |
 

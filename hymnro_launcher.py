@@ -829,10 +829,10 @@ class HymnROLauncher(QMainWindow):
             self.log.appendPlainText(f"Installer script not found: {INSTALLER}")
             self.status.setText("Installer script is missing")
             return
-        args = []
+        args = ["--no-run"]  # the GUI runs its own check afterwards
         game_dir = self.detect_game_directory()
         if game_dir:
-            args = ["--dir", str(game_dir)]
+            args += ["--dir", str(game_dir)]
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.command_activity_buffer = ""
