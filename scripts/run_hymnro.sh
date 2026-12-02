@@ -34,7 +34,7 @@
 #   ./run_hymnro.sh --nvidia        use NVIDIA PRIME offload; otherwise prefer a detected iGPU
 #
 # Two builds, two prefixes: gepard.dll rejects Wine 11 (the client needs Wine 10 or older) while the
-# patcher's WebView2 page has only ever been seen painting on a Wine 11 build (dwproton-11.0-18).
+# patcher's WebView2 page has only ever been seen painting on a Wine 11 build (dwproton-11.0-16).
 # The patcher spawns the client with its launch arguments and those arguments carry the SSO token,
 # so the token is captured from /proc and the same command line is replayed in the client prefix.
 # Nothing is injected into either process: Gepard scans for injected/debug modules, so the process
@@ -302,7 +302,7 @@ umu_run() { # umu_run <proton-dir> <prefix-root> <verb> <args...>
       -u __NV_PRIME_RENDER_OFFLOAD -u __NV_PRIME_RENDER_OFFLOAD_PROVIDER \
       -u __GLX_VENDOR_LIBRARY_NAME -u __VK_LAYER_NV_optimus -u DXVK_FILTER_DEVICE_NAME \
       -u VK_ICD_FILENAMES -u VK_DRIVER_FILES \
-      "${gpu_env[@]}" XCURSOR_THEME="$CURSOR_THEME" XCURSOR_SIZE="$CURSOR_SIZE" WINEPREFIX="$prefix" STEAM_COMPAT_DATA_PATH="$prefix" \
+      "${gpu_env[@]}" XCURSOR_THEME="$CURSOR_THEME" XCURSOR_SIZE="$CURSOR_SIZE" PROTON_USE_XALIA=0 WINEPREFIX="$prefix" STEAM_COMPAT_DATA_PATH="$prefix" \
       STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam \
       PROTONPATH=$runner GAMEID=umu-0 PROTON_VERB=$verb \
       WINEDLLOVERRIDES="winemenubuilder.exe=d${HYMNRO_DLL_OVERRIDES:+,$HYMNRO_DLL_OVERRIDES}" \
@@ -668,8 +668,10 @@ window_shot() { # <window-id> <out.png> - that window's rectangle as a PNG
     timeout 25 cosmic-screenshot --interactive=false --notify=false --save-dir "$(dirname "$shot")" >/dev/null 2>&1
     f=$(ls -t "$(dirname "$shot")"/*.png 2>/dev/null | grep -v '/\.shot\.png$' | head -1)
     [ -n "$f" ] && mv -f "$f" "$shot"
-  elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v gdbus >/dev/null 2>&1; then
-    # GNOME refuses direct screenshots; the portal takes one without a dialog and saves it under
+  fi
+  if [ ! -s "$shot" ] && [ -n "${WAYLAND_DISPLAY:-}" ] && command -v gdbus >/dev/null 2>&1; then
+    cropped=0
+    # grim does not work on GNOME and GNOME refuses direct screenshots; the portal takes one without a dialog and saves it under
     # ~/Pictures, so take the newest file that appears and remove it again.
     local pics ref
     pics=$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures"); mkdir -p "$pics"
@@ -683,7 +685,8 @@ window_shot() { # <window-id> <out.png> - that window's rectangle as a PNG
     done
     rm -f "$ref"
     [ -n "$f" ] && { sleep 0.3; mv -f "$f" "$shot"; }
-  elif [ -n "${DISPLAY:-}" ] && command -v import >/dev/null 2>&1; then
+  fi
+  if [ ! -s "$shot" ] && [ -n "${DISPLAY:-}" ] && command -v import >/dev/null 2>&1; then
     timeout 25 import -window "$id" "$shot" 2>/dev/null && cropped=1
   fi
   if [ ! -s "$shot" ]; then
@@ -753,7 +756,7 @@ render_test() { # render_test <proton-dir> - does the patcher's WebView2 page ac
   pick_measurer
   echo "  measure: $MEASURER"
   echo "  crop:    $LOGS/render-crop.png - look at the image before believing the number"
-  pfx_run "$dir" "$pfx" "$log" "$GAME/HymnRO Patcher.exe" &
+  PROTON_NO_D3D11=$(patcher_no_d3d11) pfx_run "$dir" "$pfx" "$log" "$GAME/HymnRO Patcher.exe" &
   PFX_JOBS="$PFX_JOBS $!"
   local id='' t ax ay aw ah cols best=0 n
   # wine 10 + the 109 runtime needs 5-9 minutes just to bring the window up (measured 2026-12-01),
@@ -804,14 +807,16 @@ bold() { # bold <line> - highlighted line of advice; plain text when stdout is n
   if [ -t 1 ]; then printf '  \033[1;33m%s\033[0m\n' "$*"
   else printf '  %s\n' "$*"; fi
 }
+# Chromium's D3D11 (ANGLE) path under Wine/DXVK is what makes the WebView2 page take ~5 minutes to
+# paint. Hiding D3D11 from the patcher makes it fall back to software and paint in seconds, with the
+# pointer still on top. HYMNRO_PATCHER_GPU=1 restores the slow GPU path. Patcher only: never the client.
+patcher_no_d3d11() { [ "${HYMNRO_PATCHER_GPU:-0}" = 1 ] && echo 0 || echo 1; }
 start_patcher() { # start_patcher <runner> <prefix> -> backgrounds the patcher UI, remembers its pid
-  pfx_run "$1" "$2" "$LOGS/patcher.log" "$GAME/HymnRO Patcher.exe" &
+  PROTON_NO_D3D11=$(patcher_no_d3d11) pfx_run "$1" "$2" "$LOGS/patcher.log" "$GAME/HymnRO Patcher.exe" &
   PATCHER_PID=$!   # the umu-run wrapper: it exits when the wine app exits
   PFX_JOBS="$PFX_JOBS $PATCHER_PID"
   printf 'patcher starting on %s (log %s)\n' "$(basename "$1")" "$LOGS/patcher.log"
-  bold 'The page in the patcher window is drawn in software, so the window shows'
-  bold 'only its background at first. Rendering takes 1 to 6 minutes here - please be'
-  bold 'patient, and do not click, move or restart it while that happens.'
+  bold 'The patcher page is drawn in software and should appear within a few seconds.'
 }
 
 # Wine draws at 96 dpi regardless of the desktop scale, so on a high-resolution panel (XWayland
@@ -829,22 +834,24 @@ display_dpi() {
   else echo 96; fi
 }
 apply_dpi() {
-  local dpi cur p r rp prev=''
+  local dpi cur p r rp prev='' pdpi
   dpi=$(display_dpi)
   [[ $dpi =~ ^[0-9]+$ ]] && (( dpi >= 96 && dpi <= 480 )) || { echo "HYMNRO_DPI=$dpi is not 96-480; ignored" >&2; return 0; }
-  for pp in "$CLIENT_PFX:$CLIENT_RUNNER" "$LAUNCHER_PFX:$LAUNCHER_RUNNER"; do
+  # The client keeps Wine's 96 dpi (HYMNRO_CLIENT_DPI overrides): scaling shrinks its fixed-size game window.
+  for pp in "$CLIENT_PFX:$CLIENT_RUNNER:${HYMNRO_CLIENT_DPI:-96}" "$LAUNCHER_PFX:$LAUNCHER_RUNNER:$dpi"; do
+    pdpi=${pp##*:}; pp=${pp%:*}
     p=${pp%%:*}; r=${pp##*:}; rp=$(realpfx "$p")
     [ -f "$rp/user.reg" ] || continue
     [ "$rp" = "$prev" ] && continue
     prev=$rp
     cur=$(awk '/^\[Software\\\\Wine\\\\Fonts\]/ {f=1; next} /^\[/ {f=0} f && /^"LogPixels"=/ {sub(/.*dword:/, ""); print $0; exit}' "$rp/user.reg" 2>/dev/null)
     cur=$((16#${cur:-60}))
-    [ "$cur" = "$dpi" ] && continue
-    echo "setting Wine DPI $dpi in $(basename "$p") (was $cur)"
+    [ "$cur" = "$pdpi" ] && continue
+    echo "setting Wine DPI $pdpi in $(basename "$p") (was $cur)"
     # Wine takes the system DPI from the hardware-profile key and rewrites the other two from it
     for k in 'HKLM\System\CurrentControlSet\Hardware Profiles\Current\Software\Fonts' \
              'HKCU\Control Panel\Desktop' 'HKCU\Software\Wine\Fonts'; do
-      umu_run "$r" "$p" run reg add "$k" /v LogPixels /t REG_DWORD /d "$dpi" /f >/dev/null 2>&1 ||
+      umu_run "$r" "$p" run reg add "$k" /v LogPixels /t REG_DWORD /d "$pdpi" /f >/dev/null 2>&1 ||
         echo "  could not set the DPI in $(basename "$p")" >&2
     done
   done

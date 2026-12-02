@@ -7,7 +7,7 @@
 #                       fixed-version WebView2 runtime folder (the one containing
 #                       msedgewebview2.exe, i.e. ...\EdgeWebView\Application\<version>)
 #   ./installer_hymnro_debian.sh --launcher-runner NAME
-#                       Proton build for the patcher only (default dwproton-11.0-18-x86_64)
+#                       Proton build for the patcher only (default dwproton-11.0-16-x86_64)
 #   ./installer_hymnro_debian.sh --client-runner NAME
 #                       Proton build for the game client only (default GE-Proton10-22); must be
 #                       wine 10 or older - the installer reads the wine version inside the runner
@@ -66,10 +66,10 @@ PFX=$STATE/pfx
 LOGS=$STATE/logs
 CONF=${HYMNRO_CONF:-$HOME/.config/hymnro/linux.env}
 CLIENT_RUNNER=GE-Proton10-22              # Gepard rejects wine 11: wine 10 or older only
-LAUNCHER_RUNNER=dwproton-11.0-18-x86_64   # the patcher's WebView2 page has only been seen on wine 11
+LAUNCHER_RUNNER=dwproton-11.0-16-x86_64   # the patcher's WebView2 page has only been seen on wine 11
 GE_URL=https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton10-22
-DW_URL=https://git.dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-18/dwproton-11.0-18-x86_64.tar.xz
-DW_SHA512=0da303b774dcd1193419c548c02e3d6f45c2bb92a123768931465fe845fe89c61a373d775bd03f87b0b217800e747af31d314ad3bac74ced9017079bc9b72e9d
+DW_URL=https://git.dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-16/dwproton-11.0-16-x86_64.tar.xz
+DW_SHA512=37fdb1c223461bc11b1db64550266c90b75759146fbee6f9e56f5282632c8f374dba6e51f624ab8f279eb8426a2c56150ed9f4c7c4977b7741e3ebdd54601ec5
 GE_SHA512=819ae20da80fb8b3ff77a012c373ff4ae5a9bf9a56f68673601a664e5fbf971cdf348607ecc12c5a471fcc707fa01b4d7b762b803f410450e05c93b6be7d7408
 WV2_EVERGREEN=https://go.microsoft.com/fwlink/p/?linkid=2124701
 SUDO=""
@@ -421,7 +421,7 @@ runner_spec() { # runner_spec <name> -> "<url> [sha512]": where a build is publi
   local v
   case "$1" in
     GE-Proton10-22)          printf '%s %s\n' "$GE_URL/GE-Proton10-22.tar.gz" "$GE_SHA512" ;;
-    dwproton-11.0-18-x86_64) printf '%s %s\n' "$DW_URL" "$DW_SHA512" ;;
+    dwproton-11.0-16-x86_64) printf '%s %s\n' "$DW_URL" "$DW_SHA512" ;;
     dwproton-*-x86_64)       v=${1%-x86_64}
       printf '%s/%s/%s.tar.xz\n' "https://git.dawn.wine/dawn-winery/dwproton/releases/download/$v" "$1" ;;
     GE-Proton*)              printf '%s/%s/%s.tar.gz\n' \
