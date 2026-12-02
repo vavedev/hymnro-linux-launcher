@@ -2,7 +2,7 @@
 
 Run the **HymnRO** client (a 32-bit Ragnarok Online–family MMO) and its launcher
 `HymnRO Patcher.exe` on Linux with **two Proton builds, one prefix each**: the launcher's WebView2
-login page runs on a Wine 11 build (`dwproton-11.0-17-x86_64`), the game client on **GE-Proton 10-22**
+login page runs on a Wine 11 build (`dwproton-11.0-18-x86_64`), the game client on **GE-Proton 10-22**
 (Wine 10.0.2) — the build the anti-cheat (`Gepard Shield 3.0`) accepts, since it rejects Wine 11 and late Wine 10.
 
 Nothing is patched, injected or preloaded. The launcher is driven exactly the way a Windows user
@@ -81,7 +81,7 @@ scripts/installer_hymnro_debian.sh \
 |---|---|
 | `--dir PATH` | game folder that already contains `HymnRO.exe` **and** `HymnRO Patcher.exe` |
 | `--webview2-dir DIR` | a WebView2 runtime tree (the folder holding `msedgewebview2.exe`); if omitted, the installer searches existing prefixes, and only then tries Microsoft's Evergreen bootstrapper |
-| `--launcher-runner NAME` / `--client-runner NAME` | change only the patcher's / only the client's build. Defaults: patcher `dwproton-11.0-17-x86_64` (Wine 11), client `GE-Proton10-22` (Wine 10) — i.e. the split. `NAME` is a `GE-Proton*` or `dwproton-*` release name; the installer reads the Wine major **inside** the runner and refuses a Wine 11 client, because Gepard rejects those |
+| `--launcher-runner NAME` / `--client-runner NAME` | change only the patcher's / only the client's build. Defaults: patcher `dwproton-11.0-18-x86_64` (Wine 11), client `GE-Proton10-22` (Wine 10) — i.e. the split. `NAME` is a `GE-Proton*` or `dwproton-*` release name; the installer reads the Wine major **inside** the runner and refuses a Wine 11 client, because Gepard rejects those |
 | `--runner NAME` | the **same** Proton build for both stages (still two prefixes, one per stage). Not the default and not known to work: a Wine 10 build leaves the launcher a flat panel, a Wine 11 build is refused for the client |
 | `--single` | one prefix for both stages (`HYMNRO_RELAY=0`): forces one build (the client's) and installs the WebView2 runtime into `pfx/client` as well. Kept because `run_hymnro.sh --single` exists — never made to work, since the patcher page does not paint on a Wine 10 build |
 | `--skip-probes` | install none of the diagnostic packages or screenshot tools (`x11-utils`, `ffmpeg`, `vulkan-tools`, and the session-appropriate screenshot tool). `--render-test` / `--gepard-test` and the Vulkan device test then cannot run; patching, login and the client need none of them |
@@ -238,7 +238,7 @@ launches. umu wraps Proton in its pressure-vessel runtime (`steamrt3` for Proton
 
 ```mermaid
 flowchart LR
-    A["run_hymnro.sh play"] --> B["dwproton-11.0-17<br/>pfx/launcher<br/>HymnRO Patcher.exe"]
+    A["run_hymnro.sh play"] --> B["dwproton-11.0-18<br/>pfx/launcher<br/>HymnRO Patcher.exe"]
     B --> C["user: login, pick account, press Run"]
     C --> D["patcher spawns<br/>HymnRO.exe 1rag1 -t:SSO_… user G Ragnarok"]
     D --> E["run_hymnro.sh reads /proc/&lt;pid&gt;/cmdline"]
@@ -416,6 +416,7 @@ umu keeps its own state: `~/.local/share/umu` (`steamrt3`, `steamrt4`, `umu-shim
 |---|---|---|---|
 | GE-Proton 10-22 | `github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton10-22/GE-Proton10-22.tar.gz` | `819ae20d…be7d7408` | 513 203 278 B |
 | dwproton-11.0-17 | `git.dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-17/dwproton-11.0-17-x86_64.tar.xz` | `4cba612f…f46488a8` | 342 043 716 B |
+| dwproton-11.0-18 | `git.dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-18/dwproton-11.0-18-x86_64.tar.xz` | `0da303b7…b72e9d` | default patcher build: page stays blank for under a minute, then paints and is interactive (checked by hand, 2026-12-02) |
 | WebView2 runtime | Microsoft Edge CDN — Evergreen bootstrapper installed under wine — or a copied fixed-version tree | bootstrapper `111d3b45…6710d91d` | 294 302 984 B download, 962 MB installed (`158.0.4370.45`) |
 | client archive | `hymnro.com` downloads page; MediaFire mirror, Google Drive mirror (URLs in the installer) | n/a | several GB |
 

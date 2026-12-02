@@ -34,7 +34,7 @@
 #   ./run_hymnro.sh --nvidia        use NVIDIA PRIME offload; otherwise prefer a detected iGPU
 #
 # Two builds, two prefixes: gepard.dll rejects Wine 11 (the client needs Wine 10 or older) while the
-# patcher's WebView2 page has only ever been seen painting on a Wine 11 build (dwproton-11.0-17).
+# patcher's WebView2 page has only ever been seen painting on a Wine 11 build (dwproton-11.0-18).
 # The patcher spawns the client with its launch arguments and those arguments carry the SSO token,
 # so the token is captured from /proc and the same command line is replayed in the client prefix.
 # Nothing is injected into either process: Gepard scans for injected/debug modules, so the process
@@ -579,6 +579,7 @@ pick_measurer() { # -> MEASURER: the one measurement path, or what is missing fr
   elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
     command -v grim >/dev/null 2>&1 && shot=grim
     [ -n "$shot" ] || { command -v cosmic-screenshot >/dev/null 2>&1 && shot=cosmic-screenshot; }
+    [ -n "$shot" ] || { command -v gdbus >/dev/null 2>&1 && shot='xdg-desktop-portal (GNOME)'; }
   elif command -v import >/dev/null 2>&1; then shot='import (ImageMagick)'; fi
   if [ -z "$MEASURER" ] && [ -z "$shot" ]; then
     MEASURER='cannot measure: no screenshot tool (Wayland needs grim/cosmic-screenshot, X11 needs import)'
@@ -654,6 +655,21 @@ window_shot() { # <window-id> <out.png> - that window's rectangle as a PNG
     timeout 25 cosmic-screenshot --interactive=false --notify=false --save-dir "$(dirname "$shot")" >/dev/null 2>&1
     f=$(ls -t "$(dirname "$shot")"/*.png 2>/dev/null | grep -v '/\.shot\.png$' | head -1)
     [ -n "$f" ] && mv -f "$f" "$shot"
+  elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v gdbus >/dev/null 2>&1; then
+    # GNOME refuses direct screenshots; the portal takes one without a dialog and saves it under
+    # ~/Pictures, so take the newest file that appears and remove it again.
+    local pics ref
+    pics=$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures"); mkdir -p "$pics"
+    ref=$(mktemp)
+    timeout 10 gdbus call --session --dest org.freedesktop.portal.Desktop \
+      --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.Screenshot.Screenshot \
+      '' "{'interactive': <false>}" >/dev/null 2>&1
+    for _ in $(seq 1 20); do
+      f=$(find "$pics" -maxdepth 1 -name '*.png' -newer "$ref" 2>/dev/null | head -1)
+      [ -n "$f" ] && break; sleep 0.5
+    done
+    rm -f "$ref"
+    [ -n "$f" ] && { sleep 0.3; mv -f "$f" "$shot"; }
   elif [ -n "${DISPLAY:-}" ] && command -v import >/dev/null 2>&1; then
     timeout 25 import -window "$id" "$shot" 2>/dev/null && cropped=1
   fi
@@ -713,8 +729,13 @@ render_test() { # render_test <proton-dir> - does the patcher's WebView2 page ac
       ;;
   esac
   local pfx=$STATE/pfx/render-$(basename "$dir") log=$LOGS/render-$(basename "$dir").log
-  [ -f "$(realpfx "$pfx")/user.reg" ] ||
-    { mkdir -p "$pfx"; pfx_run "$dir" "$pfx" "$LOGS/render-pfx-$(basename "$dir").log" cmd /c ver; }
+  if [ ! -f "$(realpfx "$pfx")/user.reg" ]; then
+    # A fresh prefix has no WebView2 runtime or appcompat pins, so the patcher would never show a
+    # window. Start from a copy of the configured launcher prefix and let Proton upgrade it.
+    rm -rf "$pfx"
+    if [ -f "$(realpfx "$LAUNCHER_PFX")/user.reg" ]; then cp -a --reflink=auto "$LAUNCHER_PFX" "$pfx"
+    else mkdir -p "$pfx"; pfx_run "$dir" "$pfx" "$LOGS/render-pfx-$(basename "$dir").log" cmd /c ver; fi
+  fi
   printf 'launcher under %s, runtime: %s\n' "$(basename "$dir")" "${WV2_OVERRIDE:-$WV2_FOLDER}"
   pick_measurer
   echo "  measure: $MEASURER"
