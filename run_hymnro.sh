@@ -780,6 +780,44 @@ start_patcher() { # start_patcher <runner> <prefix> -> backgrounds the patcher U
   bold 'patient, and do not click, move or restart it while that happens.'
 }
 
+# Wine draws at 96 dpi regardless of the desktop scale, so on a high-resolution panel (XWayland
+# reports native pixels) the patcher and client come up tiny. Raise Wine's DPI in each prefix;
+# HYMNRO_DPI=<n> overrides the guess (96 = leave Wine alone).
+display_dpi() {
+  [ -n "${HYMNRO_DPI:-}" ] && { printf '%s' "$HYMNRO_DPI"; return; }
+  local w
+  w=$(xrandr 2>/dev/null | awk '/\*/ {split($1, a, "x"); print a[1]; exit}')
+  case "${w:-0}" in
+    ''|*[!0-9]*) w=0 ;;
+  esac
+  if   (( w >= 3200 )); then echo 192
+  elif (( w >= 2560 )); then echo 144
+  else echo 96; fi
+}
+apply_dpi() {
+  local dpi cur p r rp prev=''
+  dpi=$(display_dpi)
+  [[ $dpi =~ ^[0-9]+$ ]] && (( dpi >= 96 && dpi <= 480 )) || { echo "HYMNRO_DPI=$dpi is not 96-480; ignored" >&2; return 0; }
+  for pp in "$CLIENT_PFX:$CLIENT_RUNNER" "$LAUNCHER_PFX:$LAUNCHER_RUNNER"; do
+    p=${pp%%:*}; r=${pp##*:}; rp=$(realpfx "$p")
+    [ -f "$rp/user.reg" ] || continue
+    [ "$rp" = "$prev" ] && continue
+    prev=$rp
+    cur=$(awk '/^\[Software\\\\Wine\\\\Fonts\]/ {f=1; next} /^\[/ {f=0} f && /^"LogPixels"=/ {sub(/.*dword:/, ""); print $0; exit}' "$rp/user.reg" 2>/dev/null)
+    cur=$((16#${cur:-60}))
+    [ "$cur" = "$dpi" ] && continue
+    echo "setting Wine DPI $dpi in $(basename "$p") (was $cur)"
+    # Wine takes the system DPI from the hardware-profile key and rewrites the other two from it
+    for k in 'HKLM\System\CurrentControlSet\Hardware Profiles\Current\Software\Fonts' \
+             'HKCU\Control Panel\Desktop' 'HKCU\Software\Wine\Fonts'; do
+      umu_run "$r" "$p" run reg add "$k" /v LogPixels /t REG_DWORD /d "$dpi" /f >/dev/null 2>&1 ||
+        echo "  could not set the DPI in $(basename "$p")" >&2
+    done
+  done
+}
+
+case "$MODE" in ui|patch|play|setup|client) apply_dpi ;; esac
+
 case "$MODE" in
 check)   check; exit $? ;;
 gepard)

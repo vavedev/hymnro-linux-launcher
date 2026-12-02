@@ -86,6 +86,7 @@ Non-interactive form (existing client files, pinned WebView2 folder):
 | `--single` | one prefix for both stages (`HYMNRO_RELAY=0`): forces one build (the client's) and installs the WebView2 runtime into `pfx/client` as well. Kept because `run_hymnro.sh --single` exists — never made to work, since the patcher page does not paint on a Wine 10 build |
 | `--skip-probes` | install none of the diagnostic packages or screenshot tools (`x11-utils`, `ffmpeg`, `vulkan-tools`, and the session-appropriate screenshot tool). `--render-test` / `--gepard-test` and the Vulkan device test then cannot run; patching, login and the client need none of them |
 | `--no-run` | skip the automatic `run_hymnro.sh --check` after setup. The installer never starts the game; launch it yourself afterwards |
+| `HYMNRO_DPI` | Wine DPI that `run_hymnro.sh` applies to both prefixes before `play`/`--ui`/`--patch`/`--setup`/`--client`. Default: 192 on panels 3200 px wide or more, 144 from 2560 px, otherwise 96. Set `96` to turn scaling off |
 | `HYMNRO_STATE` | where runners/prefixes/logs live (default `~/.local/share/hymnro`) |
 | `HYMNRO_CONF` | config file (default `~/.config/hymnro/linux.env`) |
 
