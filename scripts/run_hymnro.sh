@@ -371,8 +371,9 @@ kill_pfx() { # kill_pfx <proton-dir> <prefix-root> - tear down the wine session 
 
 # ------------------------------------------------------------------ preflight
 check() {
-  local fail=0 r p seen pp rp n prev vi game_exe
+  local fail=0 r p seen pp rp n prev vi game_exe registry
   local -a missing_game_files=()
+  CLIENT_COMPAT_LAYERS=''
   seen=''
   for r in "$CLIENT_RUNNER" "$LAUNCHER_RUNNER"; do
     case " $seen " in *" $r "*) continue ;; esac      # one build for both stages: list it once
@@ -429,9 +430,14 @@ check() {
     [ -f "$rp/user.reg" ] || continue
     [ "$rp" = "$prev" ] && continue
     prev=$rp
-    n=$(umu_run "$r" "$p" run reg query \
-        'HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' 2>/dev/null |
-        grep -ac WIN7SP1)
+    if ! registry=$(umu_run "$r" "$p" run reg query \
+        'HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' 2>/dev/null); then
+      echo "  appcompat $(basename "$p"): could not query compatibility settings"
+      fail=1
+      continue
+    fi
+    [ "$p" = "$CLIENT_PFX" ] && CLIENT_COMPAT_LAYERS=$registry
+    n=$(printf '%s\n' "$registry" | grep -ac WIN7SP1)
     if [ "${n:-0}" -ge 2 ]; then
       printf '  appcompat %-16s %s WIN7SP1 pins, both executables (Wine bug 58921)\n' \
         "$(basename "$p")" "$n"
@@ -837,8 +843,7 @@ apply_dpi() {
   local dpi cur p r rp prev='' pdpi
   dpi=$(display_dpi)
   [[ $dpi =~ ^[0-9]+$ ]] && (( dpi >= 96 && dpi <= 480 )) || { echo "HYMNRO_DPI=$dpi is not 96-480; ignored" >&2; return 0; }
-  # The client keeps Wine's 96 dpi (HYMNRO_CLIENT_DPI overrides): scaling shrinks its fixed-size game window.
-  for pp in "$CLIENT_PFX:$CLIENT_RUNNER:${HYMNRO_CLIENT_DPI:-96}" "$LAUNCHER_PFX:$LAUNCHER_RUNNER:$dpi"; do
+  for pp in "$CLIENT_PFX:$CLIENT_RUNNER:${HYMNRO_CLIENT_DPI:-$dpi}" "$LAUNCHER_PFX:$LAUNCHER_RUNNER:$dpi"; do
     pdpi=${pp##*:}; pp=${pp%:*}
     p=${pp%%:*}; r=${pp##*:}; rp=$(realpfx "$p")
     [ -f "$rp/user.reg" ] || continue
@@ -855,6 +860,37 @@ apply_dpi() {
         echo "  could not set the DPI in $(basename "$p")" >&2
     done
   done
+}
+
+ensure_client_dpi_compat() {
+  local layers='HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+  local registry flags
+  if [ $# -gt 0 ]; then
+    registry=$1
+  else
+    registry=$(umu_run "$CLIENT_RUNNER" "$CLIENT_PFX" run reg query "$layers") || {
+      echo "Could not read the client compatibility settings." >&2
+      return 1
+    }
+  fi
+  flags=$(printf '%s\n' "$registry" | awk '
+    tolower($1) == "hymnro.exe" {
+      if ($2 != "REG_SZ") exit 1
+      $1 = $2 = ""
+      sub(/^[[:space:]]+/, "")
+      print
+      exit
+    }') || {
+    echo "The HymnRO.exe compatibility setting is not a string." >&2
+    return 1
+  }
+  case " $flags " in *" DPIUNAWARE "*) return 0 ;; esac
+  flags="${flags:+$flags }DPIUNAWARE"
+  umu_run "$CLIENT_RUNNER" "$CLIENT_PFX" run reg add "$layers" \
+    /v 'HymnRO.exe' /t REG_SZ /d "$flags" /f >/dev/null || {
+      echo "Could not enable DPI scaling for the HymnRO client." >&2
+      return 1
+    }
 }
 
 case "$MODE" in ui|patch|play|setup|client) apply_dpi ;; esac
@@ -913,6 +949,7 @@ patch)
 
 client)
   [ -r "$tokenfile" ] || { echo "no launch file at $tokenfile - the patcher is the only source of a token" >&2; exit 1; }
+  ensure_client_dpi_compat || exit 1
   read -r token userid < "$tokenfile"
   shred -u "$tokenfile" 2>/dev/null || rm -f "$tokenfile"
   echo "starting HymnRO.exe on $(basename "$CLIENT_RUNNER")"
@@ -929,6 +966,7 @@ play)
     echo "  WebView2 folder wrong or missing: ./installer_hymnro_debian.sh --webview2-dir <folder holding msedgewebview2.exe>"
     exit 1
   }
+  ensure_client_dpi_compat "$CLIENT_COMPAT_LAYERS" || exit 1
   echo
   if [ "$RELAY" = 0 ]; then
     # one prefix for both stages: it then has to carry the WebView2 runtime too, and the installer

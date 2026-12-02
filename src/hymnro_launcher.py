@@ -9,7 +9,10 @@ import shutil
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QProcess, QSize, QTimer, Qt
+from hymnro_profile import reset_profile
+from hymnro_wine import prepare_wine_command
+
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QSize, QTimer, Qt
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -39,7 +42,7 @@ SCRIPTS = ROOT if FROZEN else ROOT / "scripts"
 RUNNER = SCRIPTS / "run_hymnro.sh"
 INSTALLER = SCRIPTS / "installer_hymnro_debian.sh"
 CONF = Path(os.environ.get("HYMNRO_CONF", Path.home() / ".config/hymnro/linux.env"))
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 
 class ProcessRunner:
@@ -51,8 +54,9 @@ class ProcessRunner:
         self.on_output = on_output
         self.process = None
         self.process_group_id = None
+        self.uses_setsid = False
 
-    def start(self, args):
+    def start(self, args, *, cwd=None, env=None, isolate=False):
         if self.is_running():
             self.status.setText("Another command is still running")
             return
@@ -60,7 +64,12 @@ class ProcessRunner:
         self.append_log_line("$ " + " ".join(shlex.quote(arg) for arg in args))
         self.status.setText("Running...")
         self.process = QProcess(self.log)
-        self.process.setWorkingDirectory(str(ROOT))
+        self.process.setWorkingDirectory(str(cwd or ROOT))
+        if env is not None:
+            process_env = QProcessEnvironment()
+            for key, value in env.items():
+                process_env.insert(key, value)
+            self.process.setProcessEnvironment(process_env)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.process.setInputChannelMode(QProcess.InputChannelMode.ManagedInputChannel)
         self.process.readyRead.connect(self.read_output)
@@ -68,14 +77,15 @@ class ProcessRunner:
         self.process.finished.connect(self.finished)
         self.process.errorOccurred.connect(self.process_error)
         setsid = shutil.which("setsid")
-        if setsid and args[0] == "bash":
-            self.process.start(setsid, ["bash", *args[1:]])
+        self.uses_setsid = bool(setsid and (args[0] == "bash" or isolate))
+        if self.uses_setsid:
+            self.process.start(setsid, args)
         else:
             self.process.start(args[0], args[1:])
         self.on_changed()
 
     def started(self):
-        if shutil.which("setsid"):
+        if self.uses_setsid:
             self.process_group_id = self.process.processId()
         self.on_changed()
 
@@ -906,14 +916,48 @@ class HymnROLauncher(QMainWindow):
         self.check()
 
     def reset_profile(self):
-        self.run_script(["--reset-profile"])
+        self.tabs.setCurrentIndex(self.launcher_tab_index)
+        if self.process_runner.is_running() or self.active_hymnro_processes():
+            self.status.setText("Close HymnRO before resetting the WebView2 profile")
+            return
+        prefix = self.config_value("HYMNRO_LAUNCHER_PFX")
+        if not prefix:
+            self.status.setText("Launcher prefix is not configured")
+            self.log.appendPlainText("Cannot reset WebView2 profile: launcher prefix is not configured.")
+            return
+        try:
+            parked = reset_profile(Path(prefix))
+        except (OSError, RuntimeError) as error:
+            self.log.appendPlainText(f"Could not reset WebView2 profile: {error}")
+            self.status.setText("WebView2 profile reset failed; see logs")
+            return
+        self.log.appendPlainText(f"WebView2 profile parked in {parked}")
+        self.log.appendPlainText("The patcher will create a new profile on its next start.")
+        self.status.setText("WebView2 profile reset")
 
     def wine_command(self):
         text, accepted = QInputDialog.getText(
             self, "Wine command", "Command and arguments:", text="winecfg"
         )
         if accepted and text.strip():
-            self.run_script(["--wine", *shlex.split(text)])
+            self.tabs.setCurrentIndex(self.launcher_tab_index)
+            config = {
+                key: self.config_value(key)
+                for key in (
+                    "HYMNRO_GAME", "HYMNRO_LAUNCHER_RUNNER", "HYMNRO_LAUNCHER_PFX",
+                    "HYMNRO_UMU", "HYMNRO_WV2_FOLDER",
+                )
+            }
+            try:
+                args, game, env = prepare_wine_command(config, shlex.split(text), os.environ)
+            except (OSError, ValueError) as error:
+                self.log.appendPlainText(f"Could not start Wine command: {error}")
+                self.status.setText("Wine command failed; see logs")
+                return
+            self.prompt_buffer = ""
+            self.last_prompt = ""
+            self.command_activity_buffer = ""
+            self.process_runner.start(args, cwd=game, env=env, isolate=True)
 
     def stop(self):
         self.process_runner.stop()
