@@ -111,6 +111,69 @@ What the installer does, in order:
 ./run_hymnro.sh                # play: patcher on the Wine 11 build, then the client on Wine 10
 ```
 
+## Desktop launcher
+
+A PyQt6 desktop interface can run the same installer and launch operations:
+
+```bash
+python3 -m pip install --user -r gui-requirements.txt
+./run_hymnro_gui.sh
+```
+
+On Ubuntu/Debian, the distro package is simpler:
+
+```bash
+sudo apt install python3-pyqt6
+./run_hymnro_gui.sh
+```
+
+To add a system application-menu entry for the current user:
+
+```bash
+./install_desktop_linux.sh
+```
+
+## AppImage
+
+To build a single-file Linux GUI bundle that includes Python and PyQt6:
+
+```bash
+sudo apt install python3-venv
+./package_appimage.sh
+chmod +x HymnRO-Linux-x86_64.AppImage
+./HymnRO-Linux-x86_64.AppImage
+```
+
+The AppImage bundles the desktop interface and both Bash scripts. It does not bundle Proton,
+umu-launcher, Wine prefixes, or distribution libraries. The first **Install** action performs that
+one-time system setup through the existing Debian/Ubuntu installer. The AppImage therefore removes
+the need to install Python/PyQt just to use the launcher, while Proton and graphics libraries remain
+managed outside the GUI bundle.
+
+The GUI's main actions are Play HymnRO, Patch Only, Game Setup, and Install HymnRO. It also
+uses a two-column Launcher layout with actions on the left, live requirements on the right, and
+integrated command logs along the bottom. Requirements are checked automatically at startup and can
+be rechecked there. Tools and Credits remain separate tabs. New actions are disabled while a command
+or HymnRO process is running. It wraps `installer_hymnro_debian.sh` and `run_hymnro.sh` and is a
+practical Linux control panel, not a recreation of the Windows patcher. The existing HymnRO Patcher
+remains responsible for authentication and producing the SSO launch token.
+
+Installer prompts open a response dialog with Yes/No options where applicable, a default response,
+and a custom text field for folder paths. Use **Respond** in the logs header to reopen the dialog
+while a command is waiting.
+
+The Credits tab lists version 1.0.0, credits Dundell2 for the initial Linux scripts, and credits
+vavedev for the launcher, subsequent updates, and parts of the implementation approach.
+
+When the GUI needs system packages, the installer uses `pkexec` to request desktop administrator
+authorization, or passwordless `sudo` if available. If neither is available, it prints the
+`apt-get` command to run manually; install those packages and run Install HymnRO again. The
+installer still downloads and configures the game runtimes and prefixes itself.
+
+The launcher looks for `HymnRO.exe` and `HymnRO Patcher.exe` in the saved game folder, beside the
+AppImage, in the current folder, and one level below those locations. If found, Install HymnRO
+passes that folder to the installer automatically, so you can keep the AppImage beside the game.
+
 The launcher window is a software-composited WebView2 page: the window maps at once but its page
 renders slowly — anywhere from 1 to 6 minutes — so a flat blue window at first is normal. Wait for
 the news list and the login form instead of clicking, moving or restarting it. `run_hymnro.sh` prints

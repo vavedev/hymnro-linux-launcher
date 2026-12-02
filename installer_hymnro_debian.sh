@@ -144,9 +144,12 @@ esac
 command -v apt-get >/dev/null || die "apt-get not found"
 if [ -t 0 ] || sudo -n true 2>/dev/null; then
   SUDO=sudo
+elif command -v pkexec >/dev/null 2>&1; then
+  SUDO=pkexec
+  note "system packages will request authorization through the desktop"
 else
   SUDO=""
-  note "no interactive terminal and no passwordless sudo: anything missing must be installed by hand"
+  note "no interactive terminal, passwordless sudo, or pkexec: missing system packages must be installed by hand"
 fi
 
 # ------------------------------------------------------------------ packages
