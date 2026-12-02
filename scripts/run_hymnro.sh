@@ -277,6 +277,18 @@ reset_profile() { # park the launcher's WebView2 (Chromium) profile
   echo "  WebView2 profile parked in $parked"
   echo "  the launcher builds a new one on its next start; login untouched (login.protected, not this folder)"
 }
+# Wine windows run under XWayland, which draws their cursor from XCURSOR_*: with those unset the
+# pointer can vanish over them, and at a 192 dpi scale a 24 px cursor is tiny. Use the desktop's
+# theme and scale its size like the window DPI.
+cursor_env() {
+  [ -n "${CURSOR_SIZE:-}" ] && return
+  CURSOR_THEME=${XCURSOR_THEME:-$(gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null | tr -d "'")}
+  CURSOR_THEME=${CURSOR_THEME:-default}
+  local base=${XCURSOR_SIZE:-$(gsettings get org.gnome.desktop.interface cursor-size 2>/dev/null)} dpi
+  [[ ${base:-} =~ ^[0-9]+$ ]] || base=24
+  dpi=$(display_dpi); [[ $dpi =~ ^[0-9]+$ ]] || dpi=96
+  CURSOR_SIZE=$(( base * dpi / 96 ))
+}
 umu_run() { # umu_run <proton-dir> <prefix-root> <verb> <args...>
   local runner=$1 prefix=$2 verb=$3; shift 3
   local -a gpu_env=()
@@ -285,11 +297,12 @@ umu_run() { # umu_run <proton-dir> <prefix-root> <verb> <args...>
   elif [ "$INTEGRATED_ACTIVE" = 1 ]; then
     gpu_env=("${INTEGRATED_ENV[@]}")
   fi
+  cursor_env
   ( cd "$GAME" && env \
       -u __NV_PRIME_RENDER_OFFLOAD -u __NV_PRIME_RENDER_OFFLOAD_PROVIDER \
       -u __GLX_VENDOR_LIBRARY_NAME -u __VK_LAYER_NV_optimus -u DXVK_FILTER_DEVICE_NAME \
       -u VK_ICD_FILENAMES -u VK_DRIVER_FILES \
-      "${gpu_env[@]}" WINEPREFIX="$prefix" STEAM_COMPAT_DATA_PATH="$prefix" \
+      "${gpu_env[@]}" XCURSOR_THEME="$CURSOR_THEME" XCURSOR_SIZE="$CURSOR_SIZE" WINEPREFIX="$prefix" STEAM_COMPAT_DATA_PATH="$prefix" \
       STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam \
       PROTONPATH=$runner GAMEID=umu-0 PROTON_VERB=$verb \
       WINEDLLOVERRIDES="winemenubuilder.exe=d${HYMNRO_DLL_OVERRIDES:+,$HYMNRO_DLL_OVERRIDES}" \
