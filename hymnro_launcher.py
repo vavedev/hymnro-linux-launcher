@@ -37,7 +37,7 @@ ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 RUNNER = ROOT / "run_hymnro.sh"
 INSTALLER = ROOT / "installer_hymnro_debian.sh"
 CONF = Path(os.environ.get("HYMNRO_CONF", Path.home() / ".config/hymnro/linux.env"))
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 
 class ProcessRunner:

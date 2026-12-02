@@ -173,7 +173,7 @@ Installer prompts open a response dialog with Yes/No options where applicable, a
 and a custom text field for folder paths. Use **Respond** in the logs header to reopen the dialog
 while a command is waiting.
 
-The About tab lists version 1.0.0 and credits Dundell2 with the original Linux installation and run
+The About tab lists version 1.0.1 and credits Dundell2 with the original Linux installation and run
 scripts. vavedev is credited for the launcher, ongoing maintenance, and subsequent updates.
 
 When the GUI needs system packages, the installer uses `pkexec` to request desktop administrator
