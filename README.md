@@ -85,7 +85,7 @@ Non-interactive form (already-downloaded client, pinned WebView2 folder):
 | `--launcher-runner NAME` / `--client-runner NAME` | change only the patcher's / only the client's build. Defaults: patcher `dwproton-11.0-17-x86_64` (Wine 11), client `GE-Proton10-22` (Wine 10) — i.e. the split. `NAME` is a `GE-Proton*` or `dwproton-*` release name; the installer reads the Wine major **inside** the runner and refuses a Wine 11 client, because GEPard rejects those |
 | `--runner NAME` | the **same** Proton build for both stages (still two prefixes, one per stage). Not the default and not known to work: a Wine 10 build leaves the launcher a flat panel, a Wine 11 build is refused for the client |
 | `--single` | one prefix for both stages (`HYMNRO_RELAY=0`): forces one build (the client's) and installs the WebView2 runtime into `pfx/client` as well. Kept because `run_hymnro.sh --single` exists — never made to work, since the patcher page does not paint on a Wine 10 build |
-| `--skip-probes` | install nothing the diagnostics use (no `x11-utils`, `ffmpeg`). `--render-test` / `--gepard-test` then cannot run; patching, login and the client need neither of them |
+| `--skip-probes` | install nothing the diagnostics use (no `x11-utils`, `ffmpeg`, `vulkan-tools`). `--render-test` / `--gepard-test` and the Vulkan device test then cannot run; patching, login and the client need none of them |
 | `--no-run` | set up but do not start `run_hymnro.sh` at the end |
 | `HYMNRO_STATE` | where runners/prefixes/logs live (default `~/.local/share/hymnro`) |
 | `HYMNRO_CONF` | config file (default `~/.config/hymnro/linux.env`) |
@@ -93,8 +93,8 @@ Non-interactive form (already-downloaded client, pinned WebView2 folder):
 What the installer does, in order:
 
 1. checks the distro, installs host packages and enables i386 multiarch. The probe packages
-   (`x11-utils`, `ffmpeg`) are optional and can never fail setup; `--skip-probes` leaves them out
-   entirely;
+   (`x11-utils`, `ffmpeg`, `vulkan-tools`) are optional and can never fail setup; `--skip-probes`
+   leaves them out entirely;
 2. locates the game folder (or downloads and unpacks it);
 3. downloads and **sha512-verifies both** Proton builds, reads the Wine major inside each one and
    refuses a Wine 11 client, then extracts them into `$HYMNRO_STATE/runners`;
@@ -256,9 +256,15 @@ The installer looks for `umu-run` and prints exactly this if it is missing.
 Host packages the installer needs (it installs what is missing): `curl`, `ca-certificates`, `tar`,
 `xz-utils`, `unzip`, `zstd`, `libvulkan1`, `mesa-vulkan-drivers`, plus
 `libc6:i386`, `libasound2t64:i386`, `libgnutls30t64:i386`, `libgpg-error0:i386`, `libgcrypt20:i386`,
-`libvulkan1:i386`, `libosmesa6:i386`, `libx11-6:i386`, `libgl1:i386`, `libncurses6:i386` and the
-native counterparts Proton's Wine links against (`libgnutls30`, `libgstreamer1.0-0`,
-`libgstreamer-plugins-base1.0-0`, `libopenal1`, `librtmp1`, `libpcre2-16-0`, …).
+`libvulkan1:i386`, `mesa-vulkan-drivers:i386`, `libosmesa6:i386`, `libx11-6:i386`, `libgl1:i386`,
+`libncurses6:i386` and the native counterparts Proton's Wine links against (`libgnutls30`,
+`libgstreamer1.0-0`, `libgstreamer-plugins-base1.0-0`, `libopenal1`, `librtmp1`, `libpcre2-16-0`, …).
+
+**The 32-bit Vulkan ICD is not optional.** `HymnRO.exe` and `HymnRO Patcher.exe` are both 32-bit, so
+DXVK loads its driver from `/usr/lib/i386-linux-gnu` (`libvulkan_radeon.so`, `libvulkan_lvp.so`, or
+NVIDIA's `libGLX_nvidia.so.0` from `libnvidia-gl-<version>:i386`). A 64-bit-only Vulkan stack passes
+`vulkaninfo --summary` and still dies at startup with `dxvk::DxvkError`. `run_hymnro.sh --check` prints
+both halves: `vulkan 32-bit ICD: …` and, when `vulkan-tools` is installed, `vulkan device: …`.
 
 Inside the prefixes: **nothing else**. No `.NET`, no VC++ redistributables, no winetricks verbs,
 no DirectX install — the launcher is self-contained, the client ships its own `D3DX9_43.dll`, and
@@ -274,12 +280,12 @@ launcher habitually sits at `-620,-201`, and cropping the desktop beside it woul
 painted page (an output placed left of or above the primary one legitimately has negative coordinates, so
 only a rectangle that is not fully on the desktop is refused).
 
-Optional: the [ntsync](https://github.com/Etsukara/ntsync) kernel module (`/dev/ntsync`) and
-`vulkan-tools` (so `--check` can probe the driver). Where `sudo` is available the two probe packages
-(`x11-utils` for `xwininfo`/`xprop`, `ffmpeg`) are installed too, and they can never fail setup. The
-screenshot tool is **not** installed for you: on Wayland the pixels need `grim` or `cosmic-screenshot`,
-under X11 they need ImageMagick's `import`, and the installer only reports when none of them is present.
-`--skip-probes` leaves even `x11-utils`/`ffmpeg` untouched.
+Optional: the [ntsync](https://github.com/Etsukara/ntsync) kernel module (`/dev/ntsync`). Where `sudo`
+is available the probe packages (`x11-utils` for `xwininfo`/`xprop`, `ffmpeg` for the crop, `vulkan-tools`
+for the device test) are installed too, and they can never fail setup. The screenshot tool is **not**
+installed for you: on Wayland the pixels need `grim` or `cosmic-screenshot`, under X11 they need
+ImageMagick's `import`, and the installer only reports when none of them is present. `--skip-probes`
+leaves even those three untouched.
 
 ## Files in this folder
 
@@ -302,6 +308,7 @@ umu keeps its own state: `~/.local/share/umu` (`steamrt3`, `steamrt4`, `umu-shim
 | Symptom | Cause / fix |
 |---|---|
 | launcher window exists but is a flat navy/blank panel | the page is a **local** file (`%TEMP%\HymnROPatcher_Main_Skin\index.html`), so this is not a website failing to load — the window has no content. Measured 2026-12-01: the 900×600 launcher window is `IsViewable` and fully opaque but its pixels are one flat colour (`#153454`, 55-64 distinct colours in 540 000 px) on **both** the Wine 11 and the Wine 10 build, and the patch phase itself runs normally (`HymnPatch.log` advances). Not solved: see [Known limits](#known-limits) |
+| `terminate called after throwing an instance of 'dxvk::DxvkError'` — the patcher opens and closes immediately, no window | DXVK got no Vulkan device. `run_hymnro.sh --check` now separates the two causes: `vulkan 32-bit ICD: …` (empty on a fresh install — fix with `sudo apt-get install -y mesa-vulkan-drivers:i386`, or `libnvidia-gl-<version>:i386` on NVIDIA) and `vulkan device: …` (missing driver — check the GPU driver, and the lines above the throw in `~/.local/share/hymnro/logs/patcher.log`). Temporary way past it for the *patcher* only: `PROTON_USE_WINED3D=1 ./run_hymnro.sh --ui` (OpenGL path, no Vulkan; honoured by both runners) |
 | dialog: `Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException` | runtime missing in the **launcher** prefix, or `x86/EBWebView` absent (32-bit launcher). Re-run the installer with `--webview2-dir` |
 | `Prefix has an invalid version` | a prefix was opened by a different Proton build — one prefix per build, use `$HYMNRO_STATE/pfx/{client,launcher}` |
 | `A debugger has been found running in your system.` then client exits | that build is rejected by GEPard; put the client on GE-Proton 10-22 (`--gepard-test <dir>` to check a candidate) |

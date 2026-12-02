@@ -176,23 +176,18 @@ if ! dpkg --print-foreign-architectures | grep -qx i386; then
   $SUDO dpkg --add-architecture i386 && $SUDO apt-get update -qq
 fi
 I386=(libc6:i386 libasound2t64:i386 libgnutls30t64:i386 libgpg-error0:i386 libgcrypt20:i386
-      libvulkan1:i386 libosmesa6:i386 libx11-6:i386 libgl1:i386 libncurses6:i386)
+      libvulkan1:i386 mesa-vulkan-drivers:i386 libosmesa6:i386 libx11-6:i386 libgl1:i386 libncurses6:i386)
 for p in "${MULTI[@]}" "${I386[@]}"; do
   dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' ||
     $SUDO apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 ||
     note "$p not installable (package name differs on this release) - continuing"
 done
 if [ -e /dev/ntsync ]; then ok "/dev/ntsync present"; else note "/dev/ntsync absent (esync/fsync are used instead; optional)"; fi
-if command -v vulkaninfo >/dev/null 2>&1; then
-  vulkaninfo --summary >/dev/null 2>&1 && ok "Vulkan driver answers" || bad "Vulkan present but no device - check GPU driver"
-else
-  note "vulkan-tools not installed; skipping driver probe (install vulkan-tools to check)"
-fi
 # Probe/diagnostic packages only: nothing that patches, logs in or plays needs them, so nothing
 # here can stop setup.
-PROBE_PKGS=(x11-utils ffmpeg)
+PROBE_PKGS=(x11-utils ffmpeg vulkan-tools)
 if [ "$SKIP_PROBES" = 1 ]; then
-  note "--skip-probes: no probe packages installed - --render-test (and --gepard-test if xwininfo is absent) cannot work; play is unaffected"
+  note "--skip-probes: no probe packages installed - --render-test, --gepard-test and the Vulkan device test cannot run; play is unaffected"
   PROBE_NOTE="skipped (--skip-probes)"
 else
   if [ -n "$SUDO" ]; then
@@ -221,6 +216,24 @@ else
   else
     PROBE_NOTE="xwininfo + $SHOT + ffmpeg colour count"
   fi
+fi
+
+# Vulkan checks, after the probe packages so vulkan-tools is there when it can be. Both executables
+# are 32-bit, so DXVK needs a 32-bit ICD as well as a device: mesa ships /usr/lib/i386-linux-gnu/
+# libvulkan_radeon.so (and libvulkan_lvp.so), NVIDIA ships libGLX_nvidia.so.0 in libnvidia-gl-<ver>:i386.
+# Missing one gives "terminate called after throwing an instance of 'dxvk::DxvkError'" at startup, and
+# /usr/share/vulkan/icd.d says nothing about this because mesa's json files are architecture-neutral.
+if command -v vulkaninfo >/dev/null 2>&1; then
+  vulkaninfo --summary >/dev/null 2>&1 && ok "Vulkan driver answers" || bad "Vulkan present but no device - check GPU driver"
+else
+  note "vulkan-tools not installed: the driver itself is not tested (apt-get install vulkan-tools)"
+fi
+ICD32=$(ls /usr/lib/i386-linux-gnu/libvulkan_*.so /usr/lib/i386-linux-gnu/libGLX_nvidia.so.0 2>/dev/null |
+        xargs -r -n1 basename | paste -sd' ')
+if [ -n "$ICD32" ]; then
+  ok "32-bit Vulkan ICD: $ICD32"
+else
+  bad "no 32-bit Vulkan ICD in /usr/lib/i386-linux-gnu - install mesa-vulkan-drivers:i386 (NVIDIA: libnvidia-gl-<version>:i386), then re-run"
 fi
 
 # umu-launcher is the only thing that starts Wine here.

@@ -59,6 +59,7 @@ RELAY=${HYMNRO_RELAY:-1}
 MODE=play
 DEVTOOLS_ARGS=""
 MEASURER=''    # what --render-test measures with; set by pick_measurer
+PFX_JOBS=''    # pids of the backgrounded pfx_run launches; kill_pfx ends these too
 
 # window probing: xwininfo (x11-utils) for geometry, a compositor screenshot for the pixels
 # (grim/cosmic-screenshot on Wayland, ImageMagick import on X11), ffmpeg to crop, od + sort to
@@ -143,10 +144,18 @@ pfx_run() { # pfx_run <proton-dir> <prefix-root> <logfile> <args...> - GUI launc
   local runner=$1 prefix=$2 log=$3; shift 3
   umu_run "$runner" "$prefix" waitforexitandrun "$@" >"$log" 2>&1
 }
+kill_tree() { # kill_tree <pid> - end a backgrounded launch plus the umu wrappers under it
+  # Killing the wineserver does not reach the host-side wrappers (umu-run, srt-bwrap, pv-adverb,
+  # proton's python): they outlive their wineserver and wait for it forever. Deepest first.
+  local p=$1 c
+  { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || return 0
+  for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done
+  kill -TERM "$p" 2>/dev/null
+}
 kill_pfx() { # kill_pfx <proton-dir> <prefix-root> - tear down the wine session that owns this prefix
   # pressure-vessel starts its own wineserver, so a host `wineserver -k` misses it: signal the
   # wineserver whose environment names this prefix and its wines die with it.
-  local root=$1 runner=$2 pid env killed=0
+  local root=$1 runner=$2 pid env j killed=0
   root=$(realpfx "$2"); runner=$(basename "$1")
   for pid in $(pgrep -x wineserver 2>/dev/null); do
     env=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null)
@@ -171,12 +180,20 @@ kill_pfx() { # kill_pfx <proton-dir> <prefix-root> - tear down the wine session 
     sleep 1
   done
   pkill -f 'msedgewebview2.exe' >/dev/null 2>&1
+  # Last, the host-side wrappers of the launch itself: measured 2026-12-01, four --gepard-test runs
+  # still held umu-run/pressure-vessel/proton trees 9 h later with no wineserver left.
+  for j in $PFX_JOBS; do kill_tree "$j"; done
+  for j in $PFX_JOBS; do
+    for _ in 1 2 3; do kill -0 "$j" 2>/dev/null || break; sleep 1; done
+    kill -KILL "$j" 2>/dev/null; wait "$j" 2>/dev/null
+  done
+  PFX_JOBS=''
   return 0
 }
 
 # ------------------------------------------------------------------ preflight
 check() {
-  local fail=0 r p seen pp rp n prev
+  local fail=0 r p seen pp rp n prev vi
   seen=''
   for r in "$CLIENT_RUNNER" "$LAUNCHER_RUNNER"; do
     case " $seen " in *" $r "*) continue ;; esac      # one build for both stages: list it once
@@ -246,6 +263,27 @@ check() {
   done
   [ -e /dev/ntsync ] && echo "  ntsync    /dev/ntsync present" || echo "  ntsync    absent (fine)"
   if [ -e /dev/dri ]; then echo "  gpu       /dev/dri present: $(ls /dev/dri | tr '\n' ' ')"; else echo "  gpu       no /dev/dri"; fail=1; fi
+  # DXVK is loaded inside a 32-bit process (both the client and the patcher are 32-bit), so a 32-bit
+  # Vulkan ICD is as necessary as /dev/dri: without one the launch dies with 'dxvk::DxvkError' before
+  # any window appears. 64-bit-only Vulkan looks fine to vulkaninfo and still fails here.
+  if [ ! -d /usr/lib/i386-linux-gnu ]; then
+    echo "  vulkan    no /usr/lib/i386-linux-gnu (dpkg --add-architecture i386 is required)"; fail=1
+  else
+    icd32=$(ls /usr/lib/i386-linux-gnu/libvulkan_*.so /usr/lib/i386-linux-gnu/libGLX_nvidia.so.0 2>/dev/null |
+            xargs -r -n1 basename | paste -sd' ')
+    if [ -n "$icd32" ]; then echo "  vulkan    32-bit ICD: $icd32"
+    else echo "  vulkan    NO 32-bit ICD - DXVK throws dxvk::DxvkError; install mesa-vulkan-drivers:i386 (NVIDIA: libnvidia-gl-<ver>:i386)"; fail=1; fi
+  fi
+  # A Vulkan device answering is a separate question from a 32-bit ICD being installed. vulkan-tools
+  # is a probe package, so no vulkaninfo means no line, and vulkaninfo's summary layout varies - the
+  # exit status decides, the names are only quoted best-effort.
+  if command -v vulkaninfo >/dev/null 2>&1; then
+    if vi=$(vulkaninfo --summary 2>/dev/null); then
+      echo "  vulkan    device: $(printf '%s\n' "$vi" | sed -n 's/.*deviceName[^A-Za-z0-9]*//p' | paste -sd,)"
+    else
+      echo "  vulkan    vulkaninfo got no device - expect dxvk::DxvkError"; fail=1
+    fi
+  fi
   pick_measurer; printf '  probe     %s\n' "$MEASURER"   # --render-test only; nothing else needs it
   echo "  game      $GAME"
   relay=on; [ "$RELAY" = 1 ] || relay=off
@@ -271,6 +309,7 @@ gepard_test() {
   echo "(a client started without its token leaves the login screen by itself after ~30 s;"
   echo " that is not a rejection - gepard's objection is the dialog or an early death)"
   pfx_run "$dir" "$pfx" "$log" "$GAME/HymnRO.exe" &
+  PFX_JOBS="$PFX_JOBS $!"
   for t in 5 10 15 20 25 30 35 40 45; do
     sleep 5
     if pgrep -x 'HymnRO.exe' >/dev/null 2>&1; then
@@ -493,6 +532,7 @@ render_test() { # render_test <proton-dir> - does the patcher's WebView2 page ac
   echo "  measure: $MEASURER"
   echo "  crop:    $LOGS/render-crop.png - look at the image before believing the number"
   pfx_run "$dir" "$pfx" "$log" "$GAME/HymnRO Patcher.exe" &
+  PFX_JOBS="$PFX_JOBS $!"
   local id='' t ax ay aw ah cols best=0 n
   # wine 10 + the 109 runtime needs 5-9 minutes just to bring the window up (measured 2026-12-01),
   # so the ceiling is deliberately generous - a slow start must not read as a dead run.
@@ -540,6 +580,7 @@ bold() { # bold <line> - highlighted line of advice; plain text when stdout is n
 start_patcher() { # start_patcher <runner> <prefix> -> backgrounds the patcher UI, remembers its pid
   pfx_run "$1" "$2" "$LOGS/patcher.log" "$GAME/HymnRO Patcher.exe" &
   PATCHER_PID=$!   # the umu-run wrapper: it exits when the wine app exits
+  PFX_JOBS="$PFX_JOBS $PATCHER_PID"
   printf 'patcher starting on %s (log %s)\n' "$(basename "$1")" "$LOGS/patcher.log"
   bold 'The page in the patcher window is drawn in software, so the window shows'
   bold 'only its background at first. Rendering takes 1 to 6 minutes here - please be'
