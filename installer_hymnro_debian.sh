@@ -2,8 +2,7 @@
 # HymnRO on Debian/Ubuntu - one-shot setup.
 #   ./installer_hymnro_debian.sh              drop it into the HymnRO folder and run it,
 #                                             or run it anywhere and answer the prompts
-#   ./installer_hymnro_debian.sh --dir PATH   game folder (installed or to be created)
-#   ./installer_hymnro_debian.sh --download DIR   fetch + extract the client into DIR
+#   ./installer_hymnro_debian.sh --dir PATH   existing game folder with both HymnRO executables
 #   ./installer_hymnro_debian.sh --webview2-dir DIR
 #                       fixed-version WebView2 runtime folder (the one containing
 #                       msedgewebview2.exe, i.e. ...\EdgeWebView\Application\<version>)
@@ -30,14 +29,14 @@
 #   1. refuses non-Debian/Ubuntu systems;
 #   2. installs the host packages Proton needs (idempotent), including the matching 32-bit NVIDIA
 #      driver libraries when an NVIDIA driver is detected; probe packages never block setup;
-#   3. finds the game (drag-and-drop case: it is next to this script) or downloads it;
+#   3. finds and validates the user-provided game files;
 #   4. downloads + sha512-verifies **both** Proton builds and checks each one's wine major
 #      against what its stage can run, then creates one prefix per stage;
 #   5. puts the WebView2 runtime into the launcher prefix (both prefixes with --single) and pins
 #      the Win7 appcompat layer on both executables in both prefixes (Wine bug 58921);
 #   6. writes ~/.config/hymnro/linux.env, prints a report, and execs run_hymnro.sh.
 #
-# Two wine majors, one per stage, measured with run_hymnro.sh --gepard-test / --render-test: gepard
+# Two wine majors, one per stage, measured with run_hymnro.sh --gepard-test / --render-test: Gepard
 # rejects wine 11+ and late wine 10 for the client, while the patcher's WebView2 page has only ever
 # been seen painting on wine 11 - so both builds are installed, one prefix each.
 # The patcher ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS and the WebView2 registry policy, so no
@@ -53,14 +52,12 @@ RUNNERS=$STATE/runners
 PFX=$STATE/pfx
 LOGS=$STATE/logs
 CONF=${HYMNRO_CONF:-$HOME/.config/hymnro/linux.env}
-CLIENT_RUNNER=GE-Proton10-22              # gepard rejects wine 11: wine 10 or older only
+CLIENT_RUNNER=GE-Proton10-22              # Gepard rejects wine 11: wine 10 or older only
 LAUNCHER_RUNNER=dwproton-11.0-17-x86_64   # the patcher's WebView2 page has only been seen on wine 11
 GE_URL=https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton10-22
 DW_URL=https://git.dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-17/dwproton-11.0-17-x86_64.tar.xz
 DW_SHA512=4cba612f9e4ba0cf6c8bcc5349f319d07b19fdf4699180215c73d0ac8ffe59a0d0325713b74d1e5d43af1a52e0fd3f2be8bf404898b90a314847c113f46488a8
 GE_SHA512=819ae20da80fb8b3ff77a012c373ff4ae5a9bf9a56f68673601a664e5fbf971cdf348607ecc12c5a471fcc707fa01b4d7b762b803f410450e05c93b6be7d7408
-GAME_ZIP_MIRROR=https://www.mediafire.com/file/6o7csbn6jt2gxm1/HymnRO.zip/file
-GAME_ZIP_GDRIVE="https://drive.usercontent.google.com/download?id=1VEAr2_biiyEgzgLHpZ8JzGvWxoFnkxkY&export=download&confirm=t"
 WV2_EVERGREEN=https://go.microsoft.com/fwlink/p/?linkid=2124701
 SUDO=""
 RUN_AT_END=1
@@ -68,7 +65,6 @@ RELAY=1                             # 0 = --single: one prefix (client), patcher
 SKIP_PROBES=0                     # 1 = install no probe/diagnostic packages
 GAMEDIR=""
 WV2_SRC=""
-DOWNLOAD_DIR=""
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '  ok    %s\n' "$*"; }
@@ -88,29 +84,10 @@ ask() { # ask <prompt> <default> - the question and the echoed answer go to **st
   printf '%s\n' "$reply" >&2
   printf '%s' "$reply"
 }
-ask_yn() { # ask_yn <question> <default y|n> - "[Y/n]" / "[y/N]": the capital is the default. Replies
-# are accepted case-insensitively (y/Y/yes), anything else re-prompts instead of guessing.
-  local hint d=${2:-y} reply
-  case $d in y) hint='Y/n' ;; *) hint='y/N' ;; esac
-  while :; do
-    printf '  %s [%s]: ' "$1" "$hint" >&2
-    IFS= read -r reply || reply=""
-    case ${reply,,} in
-      y|yes) reply=y; break ;;
-      n|no)  reply=n; break ;;
-      '')    reply=$d; break ;;
-      *)     printf '  ?? "%s" is not y or n\n' "$reply" >&2 ;;
-    esac
-  done
-  printf '%s\n' "$reply" >&2
-  printf '%s' "$reply"
-}
-
 # ------------------------------------------------------------------ arguments
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir)      GAMEDIR=$2; shift 2 ;;
-    --download) DOWNLOAD_DIR=$2; shift 2 ;;
     --webview2-dir) WV2_SRC=$2; shift 2 ;;
     --launcher-runner) LAUNCHER_RUNNER=$2; shift 2 ;;
     --client-runner)   CLIENT_RUNNER=$2; shift 2 ;;
@@ -124,7 +101,7 @@ while [ $# -gt 0 ]; do
 done
 
 # --single runs the patcher in the client prefix, so one build has to serve both stages and the
-# client's rule (wine 10 or older, gepard) is the binding one. Say it out loud if --launcher-runner
+# client's rule (wine 10 or older, Gepard) is the binding one. Say it out loud if --launcher-runner
 # asked for something else instead of quietly dropping a 1.6 GB runner.
 if [ "$RELAY" = 0 ] && [ "$LAUNCHER_RUNNER" != "$CLIENT_RUNNER" ]; then
   note "--single: the patcher runs in the client prefix, so --launcher-runner $LAUNCHER_RUNNER is"
@@ -208,6 +185,13 @@ if [ -e /dev/ntsync ]; then ok "/dev/ntsync present"; else note "/dev/ntsync abs
 # Probe/diagnostic packages only: nothing that patches, logs in or plays needs them, so nothing
 # here can stop setup.
 PROBE_PKGS=(x11-utils ffmpeg vulkan-tools)
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  if ! command -v grim >/dev/null 2>&1 && ! command -v cosmic-screenshot >/dev/null 2>&1; then
+    PROBE_PKGS+=(grim)
+  fi
+elif [ -n "${DISPLAY:-}" ] && ! command -v import >/dev/null 2>&1; then
+  PROBE_PKGS+=(imagemagick)
+fi
 if [ "$SKIP_PROBES" = 1 ]; then
   note "--skip-probes: no probe packages installed - --render-test, --gepard-test and the Vulkan device test cannot run; play is unaffected"
   PROBE_NOTE="skipped (--skip-probes)"
@@ -225,18 +209,23 @@ else
     command -v "$t" >/dev/null 2>&1 ||
       note "$t missing - the probes need it (x11-utils gives xwininfo + xprop; ffmpeg crops the screenshot)"
   done
-  # The pixels have to come from the compositor on Wayland (XGetImage on an XWayland window answers
-  # BadDrawable) and ffmpeg cannot grab by itself, so pick the tool the probe will actually use.
-  SHOT=''
-  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    command -v grim >/dev/null 2>&1 && SHOT=grim
-    [ -n "$SHOT" ] || { command -v cosmic-screenshot >/dev/null 2>&1 && SHOT=cosmic-screenshot; }
-  elif command -v import >/dev/null 2>&1; then SHOT='import (ImageMagick)'; fi
-  if [ -z "$SHOT" ]; then
-    note "no screenshot tool (Wayland needs grim or cosmic-screenshot, X11 needs ImageMagick's import): --render-test reports UNTESTED"
-    PROBE_NOTE='cannot measure pixels (no screenshot tool)'
+  # Wayland screenshots must come from the compositor; XGetImage on an XWayland window answers
+  # BadDrawable, and ffmpeg cannot grab the screen by itself.
+  if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    note "no graphical session detected - --render-test will report UNTESTED"
+    PROBE_NOTE='cannot measure (no graphical session)'
   else
-    PROBE_NOTE="xwininfo + $SHOT + ffmpeg colour count"
+    SHOT=''
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+      command -v grim >/dev/null 2>&1 && SHOT=grim
+      [ -n "$SHOT" ] || { command -v cosmic-screenshot >/dev/null 2>&1 && SHOT=cosmic-screenshot; }
+    elif command -v import >/dev/null 2>&1; then SHOT='import (ImageMagick)'; fi
+    if [ -z "$SHOT" ]; then
+      note "no screenshot tool (Wayland needs grim or cosmic-screenshot, X11 needs ImageMagick's import): --render-test reports UNTESTED"
+      PROBE_NOTE='cannot measure pixels (no screenshot tool)'
+    else
+      PROBE_NOTE="xwininfo + xprop + $SHOT + ffmpeg colour count"
+    fi
   fi
 fi
 
@@ -284,79 +273,33 @@ looks_installed() {
 }
 
 # Usual layout: these scripts sit one level above the client folder - picked up without prompting.
-if [ -z "$GAMEDIR" ] && [ -z "$DOWNLOAD_DIR" ] && ! looks_installed "$here"; then
+if [ -z "$GAMEDIR" ] && ! looks_installed "$here"; then
   for d in "$here"/*/; do
     b=${d%/}; b=${b##*/}
     case "$b" in .*|Prefixes|prefixes|runtimes|downloads|logs) continue ;; esac
     if looks_installed "${d%/}"; then GAMEDIR=${d%/}; break; fi
   done
 fi
-download_client() { # download_client <dest-dir> - fetch (or reuse) and unpack the client archive
-  GAMEDIR=$1
-  mkdir -p "$GAMEDIR" || die "cannot create $GAMEDIR"
-  zip=$STATE/downloads/HymnRO.zip
-  mkdir -p "$(dirname "$zip")"
-  note "official page: https://hymnro.com/?module=pages&action=content&path=downloads"
-  got=0
-  if [ -s "$zip" ] && [ "$(head -c 2 "$zip")" = 'PK' ]; then
-    ok "reusing the archive already in $zip ($(stat -c %s "$zip") bytes)"
-    got=1
-  fi
-  for url in "$GAME_ZIP_MIRROR" "$GAME_ZIP_GDRIVE"; do
-    [ $got = 1 ] && break
-    note "trying ${url%%\?*} ..."
-    if curl -fL --retry 2 -m 7200 --progress-bar -o "$zip" "$url" && [ -s "$zip" ] &&
-       [ "$(head -c 2 "$zip")" = 'PK' ]; then got=1; break; fi
-    note "that source gave no usable zip"
-    rm -f "$zip"
-  done
-  if [ $got = 0 ]; then
-    note "automated download failed - fetch it in a browser from the page above, or"
-    printf '        %s\n' "https://drive.google.com/file/d/1VEAr2_biiyEgzgLHpZ8JzGvWxoFnkxkY/view"
-    printf '        then re-run: %s --dir <folder you extracted it into>\n' "$0"
-    die "client download failed"
-  fi
-  note "unzipping into $GAMEDIR (this is the whole client, several GB)"
-  # unzip's exit status 1 means "warnings", and this archive always warns: a dozen entries carry
-  # Korean CP949 names whose local-header spelling differs from the central directory, and unzip
-  # keeps the central spelling. Everything still extracts, so only >=2 is a real failure.
-  unzip -q -o "$zip" -d "$GAMEDIR"; rc=$?
-  [ $rc -le 1 ] || die "unzip failed with exit $rc - is the file a complete zip?"
-  [ $rc = 1 ] && note "unzip warnings (CP949 names in the archive) - extraction continued"
-  # the archive holds a top-level HymnRO/ folder, so the client usually lands one level deeper
-  looks_installed "$GAMEDIR" ||
-    GAMEDIR=$(find "$GAMEDIR" -maxdepth 3 -name 'HymnRO Patcher.exe' -printf '%h\n' -quit 2>/dev/null | head -1)
-  looks_installed "$GAMEDIR" || die "extracted tree has no HymnRO.exe / HymnRO Patcher.exe"
-  ok "game at $GAMEDIR"
-  note "that archive is a snapshot, not necessarily the newest build: run run_hymnro.sh --patch"
-  note "once so the client updates itself (your working install is a newer build than this zip)"
-  note "archive kept at $zip - delete it to reclaim $(du -h "$zip" | cut -f1)"
-}
-if [ -n "$DOWNLOAD_DIR" ]; then
-  download_client "$DOWNLOAD_DIR"
-elif [ -z "$GAMEDIR" ] && looks_installed "$here"; then
+if [ -n "$GAMEDIR" ] && looks_installed "$GAMEDIR"; then
+  ok "using $GAMEDIR"
+elif [ -n "$GAMEDIR" ]; then
+  die "'$GAMEDIR' must already contain HymnRO.exe and HymnRO Patcher.exe; install the game files manually and pass their folder with --dir"
+elif looks_installed "$here"; then
   GAMEDIR=$here
   ok "detected HymnRO.exe + HymnRO Patcher.exe next to this script: $GAMEDIR"
-elif [ -n "$GAMEDIR" ] && looks_installed "$GAMEDIR"; then
-  ok "using $GAMEDIR"
 else
-  installed=$(ask_yn "Is HymnRO already installed?" y)
-  case "$installed" in
-    y)
-      until { GAMEDIR=$(ask "Install folder (needs HymnRO.exe and 'HymnRO Patcher.exe')" "")
-              looks_installed "$GAMEDIR"; }; do
-        [ -n "$GAMEDIR" ] || continue
-        if [ -f "$GAMEDIR/HymnRO.exe" ] && [ ! -f "$GAMEDIR/HymnRO Patcher.exe" ]; then
-          bad "$GAMEDIR has HymnRO.exe but no 'HymnRO Patcher.exe' - that file is the launcher+updater added by the 2026-11-25 patch. Let it patch once (run_hymnro.sh --patch) and re-run."
-        else
-          bad "'$GAMEDIR' has no HymnRO.exe / HymnRO Patcher.exe"
-        fi
-      done
-      ok "using $GAMEDIR" ;;
-    n)
-      dest=$(ask "Download the client into which folder" "$HOME/Games/HymnRO")
-      download_client "$dest" ;;
-  esac
+  until {
+    GAMEDIR=$(ask "Game folder (needs HymnRO.exe and 'HymnRO Patcher.exe')" "")
+    looks_installed "$GAMEDIR"
+  }; do
+    [ -n "$GAMEDIR" ] || continue
+    if [ -f "$GAMEDIR/HymnRO.exe" ] && [ ! -f "$GAMEDIR/HymnRO Patcher.exe" ]; then
+      bad "$GAMEDIR has HymnRO.exe but no 'HymnRO Patcher.exe' - install/update the game files and re-run."
+    else
+      bad "'$GAMEDIR' has no HymnRO.exe / HymnRO Patcher.exe"
+    fi
+  done
+  ok "using $GAMEDIR"
 fi
 GAMEDIR=$(realpath "$GAMEDIR")
 
@@ -424,8 +367,8 @@ for r in "$CLIENT_RUNNER" "$LAUNCHER_RUNNER"; do
   printf '  %-26s %s\n' "$r" "$("$RUNNERS/$r/files/bin/wine" --version 2>&1 | head -1)"
 done
 
-# The wine major actually inside each runner, not the name: GE-Proton 10-34 is "10" and gepard still
-# rejects it, and no name pattern recognises Proton-CachyOS. gepard rejects wine 11+ for the client,
+# The wine major actually inside each runner, not the name: GE-Proton 10-34 is "10" and Gepard still
+# rejects it, and no name pattern recognises Proton-CachyOS. Gepard rejects wine 11+ for the client,
 # the patcher page has only been seen on wine 11 - both facts are in the header.
 wine_major() { # wine_major <runner-name> -> major version of the wine inside that runner
   local w v=''
@@ -445,7 +388,7 @@ if [ "${cmaj:-0}" -ge 11 ]; then
   printf '        ./run_hymnro.sh --gepard-test <proton-dir>                    test another build first\n'
   die "the client build has to be wine 10 or older"
 fi
-ok "client  $CLIENT_RUNNER = wine $cmaj (gepard accepts wine 10 and older)"
+ok "client  $CLIENT_RUNNER = wine $cmaj (Gepard accepts wine 10 and older)"
 ok "patcher $LAUNCHER_RUNNER = wine $lmaj"
 if [ "${lmaj:-0}" -le 10 ]; then
   note "the patcher's WebView2 page has only ever been seen to paint on a wine 11 build; on wine 10"

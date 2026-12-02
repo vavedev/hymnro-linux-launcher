@@ -15,7 +15,7 @@
 #                                   out of a launcher window that stays a flat panel. Login survives.
 #   ./run_hymnro.sh --gepard-test DIR
 #                                   is this Proton build usable for HymnRO.exe? Watches for
-#                                   gepard's "A debugger has been found running in your
+#                                   Gepard's "A debugger has been found running in your
 #                                   system" box and for the client dying early; exit 1 = no.
 #                                   Probe only: no token, no login, not a way into the game.
 #   ./run_hymnro.sh --render-test DIR
@@ -31,13 +31,13 @@
 #                                    ignored and no port opens - kept for future runtimes.
 #   ./run_hymnro.sh --wine CMD…     run a wine command in the launcher prefix (winecfg,
 #                                    regedit, reg, cmd …), through umu
-#   ./run_hymnro.sh --nvidia        request NVIDIA PRIME offload and filter DXVK to the NVIDIA GPU
+#   ./run_hymnro.sh --nvidia        use NVIDIA PRIME offload; otherwise prefer a detected iGPU
 #
 # Two builds, two prefixes: gepard.dll rejects Wine 11 (the client needs Wine 10 or older) while the
 # patcher's WebView2 page has only ever been seen painting on a Wine 11 build (dwproton-11.0-17).
 # The patcher spawns the client with its launch arguments and those arguments carry the SSO token,
 # so the token is captured from /proc and the same command line is replayed in the client prefix.
-# Nothing is injected into either process: GEPard scans for injected/debug modules, so the process
+# Nothing is injected into either process: Gepard scans for injected/debug modules, so the process
 # tree is kept vanilla (no gamemode, no mangohud, no overlay, no LD_PRELOAD).
 set -uo pipefail
 
@@ -62,12 +62,14 @@ MODE=play
 DEVTOOLS_ARGS=""
 NVIDIA_ENV=()
 NVIDIA_ACTIVE=0
+INTEGRATED_ENV=()
+INTEGRATED_ACTIVE=0
 MEASURER=''    # what --render-test measures with; set by pick_measurer
 PFX_JOBS=''    # pids of the backgrounded pfx_run launches; kill_pfx ends these too
 
-# window probing: xwininfo (x11-utils) for geometry, a compositor screenshot for the pixels
-# (grim/cosmic-screenshot on Wayland, ImageMagick import on X11), ffmpeg to crop, od + sort to
-# count colours. Nothing is raised or focused: the crop is the screen exactly as it stands.
+# window probing: xwininfo (x11-utils) for geometry, xprop for window state, a compositor screenshot
+# (grim/cosmic-screenshot on Wayland, ImageMagick import on X11) for pixels, and ffmpeg/od/sort to
+# crop and count colours. Nothing is raised or focused: the crop is the screen exactly as it stands.
 
 # Wine is driven through umu-launcher only: no Heroic, no Lutris, no Steam.
 UMU=${HYMNRO_UMU:-}
@@ -77,6 +79,48 @@ if [ -z "$UMU" ]; then
   done
 fi
 [ -n "$UMU" ] || { echo "umu-run not found: install umu-launcher or set HYMNRO_UMU=<path>" >&2; exit 1; }
+
+vulkan_summary() {
+  env -u __NV_PRIME_RENDER_OFFLOAD -u __NV_PRIME_RENDER_OFFLOAD_PROVIDER \
+    -u __GLX_VENDOR_LIBRARY_NAME -u __VK_LAYER_NV_optimus \
+    -u VK_ICD_FILENAMES -u VK_DRIVER_FILES vulkaninfo --summary 2>/dev/null
+}
+
+find_integrated_gpu() {
+  if [ -n "${HYMNRO_INTEGRATED_GPU_DEVICE:-}" ]; then
+    printf '%s\n' "$HYMNRO_INTEGRATED_GPU_DEVICE"
+    return 0
+  fi
+  command -v vulkaninfo >/dev/null 2>&1 || return 1
+  vulkan_summary | awk '
+    function emit_device() {
+      if (integrated && name != "") {
+        print name
+        found = 1
+        exit
+      }
+    }
+    /^GPU[[:space:]]*[0-9]+:/ {
+      if (seen_gpu) emit_device()
+      seen_gpu = 1
+      integrated = 0
+      name = ""
+      next
+    }
+    /deviceType[[:space:]]*=[[:space:]]*PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU/ {
+      integrated = 1
+    }
+    /deviceName[[:space:]]*=/ {
+      name = $0
+      sub(/^[[:space:]]*deviceName[[:space:]]*=[[:space:]]*/, "", name)
+      gsub(/^"/, "", name)
+      gsub(/"$/, "", name)
+    }
+    END {
+      if (!found && integrated && name != "") print name
+    }
+  '
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -133,6 +177,51 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+case "$MODE" in
+  setup|client|play|gepard|check)
+    if [ ${#NVIDIA_ENV[@]} -gt 0 ]; then
+      gpu_model=${HYMNRO_NVIDIA_DEVICE:-${nvidia_device:-}}
+      gpu_model=${gpu_model#NVIDIA }
+      GPU_TARGET_DESCRIPTION="${gpu_model:+$gpu_model (NVIDIA PRIME)}"
+      [ -n "$GPU_TARGET_DESCRIPTION" ] || GPU_TARGET_DESCRIPTION="NVIDIA GPU (PRIME offload)"
+    else
+      integrated_gpu=$(find_integrated_gpu || true)
+      if [ -n "$integrated_gpu" ]; then
+        INTEGRATED_ENV=(DXVK_FILTER_DEVICE_NAME="$integrated_gpu")
+        gpu_display_name=$(printf '%s' "$integrated_gpu" | sed 's/ (RADV.*$//')
+        GPU_TARGET_DESCRIPTION="$gpu_display_name (integrated)"
+      else
+        GPU_TARGET_DESCRIPTION="DXVK automatic selection (no integrated GPU detected)"
+      fi
+    fi
+    echo "graphics target: $GPU_TARGET_DESCRIPTION"
+    if [ "$MODE" = check ] && command -v nvidia-smi >/dev/null 2>&1; then
+      nvidia_gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
+      [ -z "$nvidia_gpu" ] || echo "graphics nvidia: $nvidia_gpu"
+    fi
+    ;;
+esac
+
+if [ ${#NVIDIA_ENV[@]} -gt 0 ] && { [ "$MODE" = play ] || [ "$MODE" = client ]; }; then
+  nvidia_client_runner="$STATE/runners/GE-Proton10-22"
+  if [ ! -x "$nvidia_client_runner/proton" ]; then
+    echo "NVIDIA client launches require GE-Proton10-22 to avoid Gepard's debugger prompt." >&2
+    echo "Install it with: ./installer_hymnro_debian.sh --client-runner GE-Proton10-22" >&2
+    exit 1
+  fi
+  CLIENT_RUNNER=$nvidia_client_runner
+  echo "NVIDIA client runner: GE-Proton10-22 (Gepard-compatible)"
+fi
+
+if [ "$MODE" != check ]; then
+  for game_exe in "HymnRO.exe" "HymnRO Patcher.exe"; do
+    [ -f "$GAME/$game_exe" ] || {
+      echo "recognized HymnRO game file missing: $GAME/$game_exe" >&2
+      exit 1
+    }
+  done
+fi
+
 [ -n "$DEVTOOLS_ARGS" ] &&
   echo "patcher Chromium on http://127.0.0.1:${HYMNRO_DEVTOOLS_PORT:-9222}/ (chrome://inspect)"
 if [ "$MODE" = play ] && [ "$RELAY" = 0 ] && [ ${#NVIDIA_ENV[@]} -gt 0 ]; then
@@ -147,7 +236,7 @@ mkdir -p "$LOGS"
 WV2_OVERRIDE=${HYMNRO_WV2_TEST_FOLDER:-}
 
 # Every Wine process is an umu-run call: GAMEID=umu-0 keeps Steam emulation (and steam.exe) out of
-# the process tree gepard inspects, and WINEPREFIX = STEAM_COMPAT_DATA_PATH makes that folder the
+# the process tree Gepard inspects, and WINEPREFIX = STEAM_COMPAT_DATA_PATH makes that folder the
 # prefix itself.
 realpfx() {
   if [ -d "$1/drive_c" ] && [ -f "$1/system.reg" ]; then printf '%s' "$1"
@@ -178,8 +267,16 @@ reset_profile() { # park the launcher's WebView2 (Chromium) profile
 umu_run() { # umu_run <proton-dir> <prefix-root> <verb> <args...>
   local runner=$1 prefix=$2 verb=$3; shift 3
   local -a gpu_env=()
-  [ "$NVIDIA_ACTIVE" = 1 ] && gpu_env=("${NVIDIA_ENV[@]}")
-  ( cd "$GAME" && env "${gpu_env[@]}" WINEPREFIX="$prefix" STEAM_COMPAT_DATA_PATH="$prefix" \
+  if [ "$NVIDIA_ACTIVE" = 1 ]; then
+    gpu_env=("${NVIDIA_ENV[@]}")
+  elif [ "$INTEGRATED_ACTIVE" = 1 ]; then
+    gpu_env=("${INTEGRATED_ENV[@]}")
+  fi
+  ( cd "$GAME" && env \
+      -u __NV_PRIME_RENDER_OFFLOAD -u __NV_PRIME_RENDER_OFFLOAD_PROVIDER \
+      -u __GLX_VENDOR_LIBRARY_NAME -u __VK_LAYER_NV_optimus -u DXVK_FILTER_DEVICE_NAME \
+      -u VK_ICD_FILENAMES -u VK_DRIVER_FILES \
+      "${gpu_env[@]}" WINEPREFIX="$prefix" STEAM_COMPAT_DATA_PATH="$prefix" \
       STEAM_COMPAT_CLIENT_INSTALL_PATH=$HOME/.local/share/Steam \
       PROTONPATH=$runner GAMEID=umu-0 PROTON_VERB=$verb \
       WINEDLLOVERRIDES="winemenubuilder.exe=d${HYMNRO_DLL_OVERRIDES:+,$HYMNRO_DLL_OVERRIDES}" \
@@ -187,6 +284,13 @@ umu_run() { # umu_run <proton-dir> <prefix-root> <verb> <args...>
       WEBVIEW2_BROWSER_EXECUTABLE_FOLDER="${WV2_OVERRIDE:-$WV2_FOLDER}" \
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="$DEVTOOLS_ARGS" \
       "$UMU" "$@" )
+}
+activate_graphics_selection() {
+  if [ ${#NVIDIA_ENV[@]} -gt 0 ]; then
+    NVIDIA_ACTIVE=1
+  elif [ ${#INTEGRATED_ENV[@]} -gt 0 ]; then
+    INTEGRATED_ACTIVE=1
+  fi
 }
 pfx_run() { # pfx_run <proton-dir> <prefix-root> <logfile> <args...> - GUI launch, output unread
   local runner=$1 prefix=$2 log=$3; shift 3
@@ -241,7 +345,8 @@ kill_pfx() { # kill_pfx <proton-dir> <prefix-root> - tear down the wine session 
 
 # ------------------------------------------------------------------ preflight
 check() {
-  local fail=0 r p seen pp rp n prev vi
+  local fail=0 r p seen pp rp n prev vi game_exe
+  local -a missing_game_files=()
   seen=''
   for r in "$CLIENT_RUNNER" "$LAUNCHER_RUNNER"; do
     case " $seen " in *" $r "*) continue ;; esac      # one build for both stages: list it once
@@ -250,11 +355,11 @@ check() {
       printf '  runner   %-58s %s\n' "$(basename "$r")" "$("$r/files/bin/wine" --version 2>&1 | head -1)"
     else printf '  runner   %s MISSING\n' "$r"; fail=1; fi
   done
-  # The configured Wine major per stage: Wine 11 is fatal for the client half (gepard), which is also
+  # The configured Wine major per stage: Wine 11 is fatal for the client half (Gepard), which is also
   # the case the installer refuses at install time.
   cmaj=$(wine_major "$CLIENT_RUNNER"); lmaj=$(wine_major "$LAUNCHER_RUNNER")
   if [ -n "$cmaj" ] && [ "$cmaj" -ge 11 ]; then
-    echo "  client    $(basename "$CLIENT_RUNNER") is wine $cmaj - gepard rejects wine 11+: HymnRO.exe dies at ~8 s"
+    echo "  client    $(basename "$CLIENT_RUNNER") is wine $cmaj - Gepard rejects wine 11+: HymnRO.exe dies at ~8 s"
     echo "           HYMNRO_CLIENT_RUNNER must be wine 10 or older: ./installer_hymnro_debian.sh --client-runner GE-Proton10-22"
     fail=1
   fi
@@ -290,7 +395,7 @@ check() {
   if [ "$RELAY" = 0 ] && ! wv2_present "$CLIENT_PFX"; then
     echo "  webview2 not inside $CLIENT_PFX - --single/--no-relay could not run the patcher there"; fail=1
   fi
-  # Each prefix carries its own two pins (the client's keeps gepard off the game, the launcher's
+  # Each prefix carries its own two pins (the client's keeps Gepard off the game, the launcher's
   # keeps its page rendering), so both are queried - the same folder twice under --single.
   prev=''
   for pp in "$CLIENT_PFX:$CLIENT_RUNNER" "$LAUNCHER_PFX:$LAUNCHER_RUNNER"; do
@@ -326,7 +431,7 @@ check() {
   # is a probe package, so no vulkaninfo means no line, and vulkaninfo's summary layout varies - the
   # exit status decides, the names are only quoted best-effort.
   if command -v vulkaninfo >/dev/null 2>&1; then
-    if vi=$(vulkaninfo --summary 2>/dev/null); then
+    if vi=$(vulkan_summary); then
       echo "  vulkan    device: $(printf '%s\n' "$vi" | sed -n 's/.*deviceName[^A-Za-z0-9]*//p' | paste -sd,)"
     else
       echo "  vulkan    vulkaninfo got no device - expect dxvk::DxvkError"; fail=1
@@ -334,6 +439,15 @@ check() {
   fi
   pick_measurer; printf '  probe     %s\n' "$MEASURER"   # --render-test only; nothing else needs it
   echo "  game      $GAME"
+  for game_exe in "HymnRO.exe" "HymnRO Patcher.exe"; do
+    [ -f "$GAME/$game_exe" ] || missing_game_files+=("$game_exe")
+  done
+  if [ ${#missing_game_files[@]} -gt 0 ]; then
+    printf '  game-files MISSING: %s\n' "${missing_game_files[*]}"
+    fail=1
+  else
+    echo "  game-files present: HymnRO.exe and HymnRO Patcher.exe"
+  fi
   relay=on; [ "$RELAY" = 1 ] || relay=off
   if [ "$(realpath "$LAUNCHER_RUNNER" 2>/dev/null)" = "$(realpath "$CLIENT_RUNNER" 2>/dev/null)" ]; then
     echo "  mode      one build: $(basename "$CLIENT_RUNNER") for patcher and client (token relay: $relay)"
@@ -344,7 +458,7 @@ check() {
   return $fail
 }
 
-# ------------------------------------------------------------------ gepard probe
+# ------------------------------------------------------------------ Gepard probe
 gepard_test() {
   local dir=$1
   local log=$LOGS/gepard-$(basename "$dir").log
@@ -355,7 +469,7 @@ gepard_test() {
   [ -d "$GAME/savedata" ] && save=$(stat -c %Y "$GAME/savedata")
   echo "launching HymnRO.exe with no arguments under $(basename "$dir") ..."
   echo "(a client started without its token leaves the login screen by itself after ~30 s;"
-  echo " that is not a rejection - gepard's objection is the dialog or an early death)"
+  echo " that is not a rejection - Gepard's objection is the dialog or an early death)"
   pfx_run "$dir" "$pfx" "$log" "$GAME/HymnRO.exe" &
   PFX_JOBS="$PFX_JOBS $!"
   for t in 5 10 15 20 25 30 35 40 45; do
@@ -374,13 +488,13 @@ gepard_test() {
     clientwin=$(printf '%s\n' "$wins" | grep -iE '0x[0-9a-f]+ +"[^"]*hymnro[^"]*"' | head -1)
     [ -n "$clientwin" ] && everwin=1
     printf '  t=%-3s client=%-6s %s%s\n' "$t" "$([ $alive = 1 ] && echo alive || echo gone)" \
-      "${dialog:+GEOPARD-DIALOG}" "${clientwin:+ client-window}"
+      "${dialog:+Gepard dialog}" "${clientwin:+ client-window}"
     [ -n "$dialog" ] && break
   done
   kill_pfx "$dir" "$pfx"; pkill -x 'HymnRO.exe' >/dev/null 2>&1
   [ -d "$GAME/savedata" ] && newsave=$(stat -c %Y "$GAME/savedata")
   if [ -n "$dialog" ]; then
-    echo "  verdict: $(basename "$dir") REJECTED - gepard dialog: $(printf '%s' "$dialog" | head -1)"
+    echo "  verdict: $(basename "$dir") REJECTED - Gepard dialog: $(printf '%s' "$dialog" | head -1)"
     return 1
   fi
   if [ $ever = 0 ]; then
@@ -389,12 +503,12 @@ gepard_test() {
   fi
   if [ $newsave -gt $save ]; then
     echo "  verdict: $(basename "$dir") usable - no dialog, and the client got far enough to"
-    echo "           write savedata/ (past gepard); it then exits on its own for want of a token"
+    echo "           write savedata/ (past Gepard); it then exits on its own for want of a token"
     return 0
   fi
   if [ -n "$diedat" ] && [ "${diedat:-99}" -le 20 ]; then
     echo "  verdict: $(basename "$dir") REJECTED - silent kill: the client died after ${diedat}s with"
-    echo "           no gepard dialog, $([ $everwin = 1 ] && echo 'only a transient window' || echo 'no window at all'),"
+    echo "           no Gepard dialog, $([ $everwin = 1 ] && echo 'only a transient window' || echo 'no window at all'),"
     echo "           and no savedata write. Log tail:"
     tail -5 "$log" | sed 's/^/    /'; return 1
   fi
@@ -443,18 +557,24 @@ window_geom() { # <id> -> "x y w h" absolute position and size
     END {print x+0, y+0, W+0, H+0}'
 }
 pick_measurer() { # -> MEASURER: the one measurement path, or what is missing from it
-  # Geometry from xwininfo, pixels from the compositor, crop + count by ffmpeg; all three are needed,
-  # so --check names the gap instead of promising a probe that cannot measure.
+  # Geometry, window state, pixels and colour counting each need a different tool; --check names
+  # the gap instead of promising a probe that cannot measure.
   local shot=''
-  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  MEASURER=''
+  if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    MEASURER='cannot measure: no graphical session (DISPLAY or WAYLAND_DISPLAY unset)'
+  elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
     command -v grim >/dev/null 2>&1 && shot=grim
     [ -n "$shot" ] || { command -v cosmic-screenshot >/dev/null 2>&1 && shot=cosmic-screenshot; }
   elif command -v import >/dev/null 2>&1; then shot='import (ImageMagick)'; fi
-  if [ -z "$shot" ]; then
+  if [ -z "$MEASURER" ] && [ -z "$shot" ]; then
     MEASURER='cannot measure: no screenshot tool (Wayland needs grim/cosmic-screenshot, X11 needs import)'
+  elif [ -n "$MEASURER" ]; then
+    return
   elif ! command -v xwininfo >/dev/null 2>&1; then MEASURER='cannot measure: xwininfo missing (x11-utils)'
+  elif ! command -v xprop >/dev/null 2>&1; then MEASURER='cannot measure: xprop missing (x11-utils)'
   elif ! command -v ffmpeg >/dev/null 2>&1; then MEASURER='cannot measure: ffmpeg missing'
-  else MEASURER="xwininfo + $shot + ffmpeg colour count"; fi
+  else MEASURER="xwininfo + xprop + $shot + ffmpeg colour count"; fi
 }
 count_pixels() { # <png> [step] -> distinct colours, every <step>-th pixel, with ffmpeg + coreutils
   # A lower bound from sampled pixels: every 3rd one, ~0.4 s per 900x600, and render_test's threshold
@@ -549,7 +669,7 @@ wine_version() { # <proton-dir> -> the wine build inside that runner, e.g. "wine
   printf 'unknown\n'
 }
 
-wine_major() { # <proton-dir> -> major version number, the number the gepard/WebView2 rules are about
+wine_major() { # <proton-dir> -> major version number, the number the Gepard/WebView2 rules are about
   local v=$(wine_version "$1"); v=${v#wine-}; printf '%s' "${v%%[!0-9]*}"
 }
 browser_argv() { # one line per WebView2 process: its --type= and every GPU/sandbox switch it has.
@@ -572,6 +692,13 @@ browser_argv() { # one line per WebView2 process: its --type= and every GPU/sand
 render_test() { # render_test <proton-dir> - does the patcher's WebView2 page actually paint?
   local dir=$1
   [ -x "$dir/proton" ] || { echo "$dir has no proton script"; return 1; }
+  pick_measurer
+  case "$MEASURER" in
+    "cannot measure:"*)
+      echo "  render probe unavailable: $MEASURER" >&2
+      return 2
+      ;;
+  esac
   local pfx=$STATE/pfx/render-$(basename "$dir") log=$LOGS/render-$(basename "$dir").log
   [ -f "$(realpfx "$pfx")/user.reg" ] ||
     { mkdir -p "$pfx"; pfx_run "$dir" "$pfx" "$LOGS/render-pfx-$(basename "$dir").log" cmd /c ver; }
@@ -584,26 +711,31 @@ render_test() { # render_test <proton-dir> - does the patcher's WebView2 page ac
   local id='' t ax ay aw ah cols best=0 n
   # wine 10 + the 109 runtime needs 5-9 minutes just to bring the window up (measured 2026-12-01),
   # so the ceiling is deliberately generous - a slow start must not read as a dead run.
-  for t in $(seq 10 10 600); do
-    sleep 10
+  for t in $(seq 0 10 600); do
+    [ "$t" -eq 0 ] || sleep 10
     # the launcher is the window whose class or name mentions patcher - see launcher_window()
     id=$(launcher_window)
     [ -n "$id" ] && break
+    if [ $((t % 60)) -eq 0 ]; then
+      printf '  waiting for WebView2 window: %ss elapsed (browser processes=%s)\n' \
+        "$t" "$(pgrep -cf msedgewebview2.exe)"
+    fi
   done
   if [ -z "$id" ]; then
     echo "  verdict: BLANK - no launcher window after ${t}s (webview2 procs=$(pgrep -cf msedgewebview2.exe))"
     echo "  windows on screen (why nothing matched):"; window_census
     tail -5 "$log" | sed 's/^/    /'; kill_pfx "$dir" "$pfx"; return 1
   fi
+  echo "  launcher window detected after ${t}s; measuring immediately"
   # Sample repeatedly and keep the best count, printing the window id and geometry on every line so a
   # desktop-behind-an-unmapped-window reading is visible instead of being counted as paint.
   for n in $(seq 1 20); do
-    sleep 30
+    [ "$n" = 1 ] || sleep 30
     read -r ax ay aw ah <<<"$(window_geom "$id")"
     cols=$(count_colours "$id")
     (( cols > best )) && best=$cols
     printf '  t=%-4s window %s at %s,%s %sx%s colours=%s (best %s) webview2 procs=%s\n' \
-      "$((n * 30))" "$id" "$ax" "$ay" "$aw" "$ah" "$cols" "$best" "$(pgrep -cf msedgewebview2.exe)"
+      "$(((n - 1) * 30))" "$id" "$ax" "$ay" "$aw" "$ah" "$cols" "$best" "$(pgrep -cf msedgewebview2.exe)"
     if [ $n = 1 ]; then echo "  wine: $(wine_version "$dir")"; browser_argv; fi
     (( best > 1500 )) && break
   done
@@ -637,7 +769,11 @@ start_patcher() { # start_patcher <runner> <prefix> -> backgrounds the patcher U
 
 case "$MODE" in
 check)   check; exit $? ;;
-gepard)  NVIDIA_ACTIVE=1; gepard_test "$cand"; exit $? ;;
+gepard)
+  activate_graphics_selection
+  gepard_test "$cand"
+  exit $?
+  ;;
 render)  render_test "$cand"; exit $? ;;
 
 resetprofile) reset_profile; exit $? ;;
@@ -652,7 +788,7 @@ setup)
     exit 1
   }
   echo "starting HymnRO setup on $(basename "$CLIENT_RUNNER")"
-  NVIDIA_ACTIVE=1
+  activate_graphics_selection
   pfx_run "$CLIENT_RUNNER" "$CLIENT_PFX" "$LOGS/setup.log" "$setup_exe"
   ;;
 
@@ -685,7 +821,7 @@ client)
   shred -u "$tokenfile" 2>/dev/null || rm -f "$tokenfile"
   echo "starting HymnRO.exe on $(basename "$CLIENT_RUNNER")"
   echo "(this token came from HymnRO Patcher.exe; a client without one quits by itself)"
-  NVIDIA_ACTIVE=1
+  activate_graphics_selection
   pfx_run "$CLIENT_RUNNER" "$CLIENT_PFX" "$LOGS/client.log" \
       "$GAME/HymnRO.exe" 1rag1 "-t:$token" "$userid" G Ragnarok
   echo "client exited; tail:"; tail -5 "$LOGS/client.log"
@@ -708,6 +844,7 @@ play)
       echo "or drop --single: the default is two prefixes on one build with the token relayed."
       exit 1
     }
+    activate_graphics_selection
     start_patcher "$CLIENT_RUNNER" "$CLIENT_PFX"
     echo "log in, pick the account, press Run; the client starts in the same prefix."
     wait
@@ -746,11 +883,11 @@ play)
   fi
   args=("${argv[@]:1}")
   echo "captured launch: HymnRO.exe ${args[*]/-t:SSO_*/-t:SSO_<hidden>}"
-  echo "stopping the wine-11 client (gepard rejects it) and the patcher ..."
+  echo "stopping the wine-11 client (Gepard rejects it) and the patcher ..."
   kill_pfx "$LAUNCHER_RUNNER" "$LAUNCHER_PFX"
   sleep 3
   echo "relaunching the same command line on $(basename "$CLIENT_RUNNER") ..."
-  NVIDIA_ACTIVE=1
+  activate_graphics_selection
   pfx_run "$CLIENT_RUNNER" "$CLIENT_PFX" "$LOGS/client.log" "$GAME/HymnRO.exe" "${args[@]}"
   echo "client exited; log tail:"; tail -8 "$LOGS/client.log"
   ;;

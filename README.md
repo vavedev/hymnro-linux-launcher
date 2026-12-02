@@ -3,7 +3,7 @@
 Run the **HymnRO** client (a 32-bit Ragnarok Online–family MMO) and its launcher
 `HymnRO Patcher.exe` on Linux with **two Proton builds, one prefix each**: the launcher's WebView2
 login page runs on a Wine 11 build (`dwproton-11.0-17-x86_64`), the game client on **GE-Proton 10-22**
-(Wine 10.0.2) — the build the anti-cheat (`GEPard Shield 3.0`) accepts, since it rejects Wine 11 and late Wine 10.
+(Wine 10.0.2) — the build the anti-cheat (`Gepard Shield 3.0`) accepts, since it rejects Wine 11 and late Wine 10.
 
 Nothing is patched, injected or preloaded. The launcher is driven exactly the way a Windows user
 drives it, and the one piece of information the game needs from it (the SSO launch token) is read
@@ -36,14 +36,14 @@ both only if the setup is arranged around them:
 | Component | What breaks | Fix used here |
 |---|---|---|
 | `HymnRO Patcher.exe` (launcher, updater, login UI) | self-contained .NET 8 WPF app whose whole UI is a **WebView2** page — a *local* HTML skin the app unpacks into `%TEMP%\HymnROPatcher_Main_Skin`, not a web page. Without the WebView2 runtime + its registry keys the app dies with `WebView2RuntimeNotFoundException`; with them it needs the Win7 appcompat pins, and it ignores every Chromium flag handed from outside | install the runtime as a *fixed-version* folder + `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` + the mirrored registry keys + `~ WIN7SP1` pins, and run this stage on the Wine 11 build (`dwproton-11.0-17`) — see [Verified build matrix](#verified-build-matrix) for what has actually been observed |
-| `HymnRO.exe` (game client) | `gepard.dll` (GEPard Shield 3.0) aborts with `A debugger has been found running in your system.` on Wine 11 and on late Wine 10 builds | run it on **GE-Proton 10-22** (Wine 10.0.2), which GEPard accepts |
+| `HymnRO.exe` (game client) | `gepard.dll` (Gepard Shield 3.0) aborts with `A debugger has been found running in your system.` on Wine 11 and on late Wine 10 builds | run it on **GE-Proton 10-22** (Wine 10.0.2), which Gepard accepts |
 
 So the launcher and the game run in **two prefixes** (WebView2 state and login state stay out of the
 client prefix, and each prefix belongs to one build), and `run_hymnro.sh` hands the launch command
 (which carries the SSO token) from one to the other. The two prefixes get **different** builds by
 default — that split is what has actually been played on, not a fallback: the patcher page has only
 ever been *seen* painting on the Wine 11 build, while the client prefix has to stay on Wine 10 for
-GEPard. `--launcher-runner` / `--client-runner` in the installer
+Gepard. `--launcher-runner` / `--client-runner` in the installer
 (`HYMNRO_LAUNCHER_RUNNER` / `HYMNRO_CLIENT_RUNNER` in the config) move either half, and the installer
 refuses a Wine 11 client outright rather than installing one that dies at ~8 s.
 
@@ -68,7 +68,7 @@ cd ~/Games/hymnro              # anywhere; the two scripts find each other
 
 It is interactive, and idempotent — re-running it after a failure continues where it stopped.
 
-Non-interactive form (already-downloaded client, pinned WebView2 folder):
+Non-interactive form (existing client files, pinned WebView2 folder):
 
 ```bash
 ./installer_hymnro_debian.sh \
@@ -80,12 +80,11 @@ Non-interactive form (already-downloaded client, pinned WebView2 folder):
 | Flag / env | Meaning |
 |---|---|
 | `--dir PATH` | game folder that already contains `HymnRO.exe` **and** `HymnRO Patcher.exe` |
-| `--download DIR` | download the client archive (MediaFire mirror) and unpack it into `DIR` |
 | `--webview2-dir DIR` | a WebView2 runtime tree (the folder holding `msedgewebview2.exe`); if omitted, the installer searches existing prefixes, and only then tries Microsoft's Evergreen bootstrapper |
-| `--launcher-runner NAME` / `--client-runner NAME` | change only the patcher's / only the client's build. Defaults: patcher `dwproton-11.0-17-x86_64` (Wine 11), client `GE-Proton10-22` (Wine 10) — i.e. the split. `NAME` is a `GE-Proton*` or `dwproton-*` release name; the installer reads the Wine major **inside** the runner and refuses a Wine 11 client, because GEPard rejects those |
+| `--launcher-runner NAME` / `--client-runner NAME` | change only the patcher's / only the client's build. Defaults: patcher `dwproton-11.0-17-x86_64` (Wine 11), client `GE-Proton10-22` (Wine 10) — i.e. the split. `NAME` is a `GE-Proton*` or `dwproton-*` release name; the installer reads the Wine major **inside** the runner and refuses a Wine 11 client, because Gepard rejects those |
 | `--runner NAME` | the **same** Proton build for both stages (still two prefixes, one per stage). Not the default and not known to work: a Wine 10 build leaves the launcher a flat panel, a Wine 11 build is refused for the client |
 | `--single` | one prefix for both stages (`HYMNRO_RELAY=0`): forces one build (the client's) and installs the WebView2 runtime into `pfx/client` as well. Kept because `run_hymnro.sh --single` exists — never made to work, since the patcher page does not paint on a Wine 10 build |
-| `--skip-probes` | install nothing the diagnostics use (no `x11-utils`, `ffmpeg`, `vulkan-tools`). `--render-test` / `--gepard-test` and the Vulkan device test then cannot run; patching, login and the client need none of them |
+| `--skip-probes` | install none of the diagnostic packages or screenshot tools (`x11-utils`, `ffmpeg`, `vulkan-tools`, and the session-appropriate screenshot tool). `--render-test` / `--gepard-test` and the Vulkan device test then cannot run; patching, login and the client need none of them |
 | `--no-run` | set up but do not start `run_hymnro.sh` at the end |
 | `HYMNRO_STATE` | where runners/prefixes/logs live (default `~/.local/share/hymnro`) |
 | `HYMNRO_CONF` | config file (default `~/.config/hymnro/linux.env`) |
@@ -95,7 +94,7 @@ What the installer does, in order:
 1. checks the distro, installs host packages and enables i386 multiarch. The probe packages
    (`x11-utils`, `ffmpeg`, `vulkan-tools`) are optional and can never fail setup; `--skip-probes`
    leaves them out entirely;
-2. locates the game folder (or downloads and unpacks it);
+2. locates and validates the game folder you provide; it never downloads HymnRO game files;
 3. downloads and **sha512-verifies both** Proton builds, reads the Wine major inside each one and
    refuses a Wine 11 client, then extracts them into `$HYMNRO_STATE/runners`;
 4. creates one prefix per stage with `umu-run … cmd /c ver` (under umu the prefix is that
@@ -145,52 +144,70 @@ chmod +x HymnRO-Linux-x86_64.AppImage
 ```
 
 The AppImage bundles the desktop interface and both Bash scripts. It does not bundle Proton,
-umu-launcher, Wine prefixes, or distribution libraries. The first **Install** action performs that
+umu-launcher, Wine prefixes, or distribution libraries. The first **Install HymnRO Runners** action performs that
 one-time system setup through the existing Debian/Ubuntu installer. The AppImage therefore removes
 the need to install Python/PyQt just to use the launcher, while Proton and graphics libraries remain
 managed outside the GUI bundle.
 
-The GUI's main actions are Play HymnRO, Patch Only, Game Setup, and Install HymnRO. It also
+The GUI's main actions are Play HymnRO, Patch Only, Game Setup, and Install/Repair HymnRO Runners.
+Play uses the HymnRO Patcher relay by default; there is no relay toggle in the GUI. It also
 uses a two-column Launcher layout with actions on the left, live requirements on the right, and
-integrated command logs along the bottom. Requirements are checked automatically at startup and can
-be rechecked there. Tools and Credits remain separate tabs. New actions are disabled while a command
-or HymnRO process is running. It wraps `installer_hymnro_debian.sh` and `run_hymnro.sh` and is a
-practical Linux control panel, not a recreation of the Windows patcher. The existing HymnRO Patcher
-remains responsible for authentication and producing the SSO launch token.
+integrated command logs along the bottom, hidden by default behind a **Show logs** button. Opening
+logs expands the window to make room when the screen allows, and reveals the Clear, Respond, and Stop
+Command controls. The requirements panel shows the expected GPU for setup/game beside the game,
+client, and patcher paths. The NVIDIA offload option appears only when an NVIDIA GPU is detected,
+and the graphics requirement tooltip lists detected devices. Requirements are checked
+automatically at startup and can be rechecked there; rows show a checking state and update as each
+preflight result arrives.
+Tools and About remain separate tabs. Installation shows an active progress bar and updates its
+current stage in the Launcher tab; the bar completes when setup finishes. New actions are disabled
+while a command or HymnRO process is running. The About tab summarizes launcher features
+and includes version and credits. The launcher wraps `installer_hymnro_debian.sh` and
+`run_hymnro.sh`; it is a practical Linux control panel, not a recreation of the Windows patcher.
+This is an unofficial launcher and does not replace the HymnRO Patcher; the patcher remains
+responsible for authentication, updates, and
+producing the SSO launch token.
 
 Installer prompts open a response dialog with Yes/No options where applicable, a default response,
 and a custom text field for folder paths. Use **Respond** in the logs header to reopen the dialog
 while a command is waiting.
 
-The Credits tab lists version 1.0.0, credits Dundell2 for the initial Linux scripts, and credits
-vavedev for the launcher, subsequent updates, and parts of the implementation approach.
+The About tab lists version 1.0.0 and credits Dundell2 with the original Linux installation and run
+scripts. vavedev is credited for the launcher, ongoing maintenance, and subsequent updates.
 
 When the GUI needs system packages, the installer uses `pkexec` to request desktop administrator
 authorization, or passwordless `sudo` if available. If neither is available, it prints the
-`apt-get` command to run manually; install those packages and run Install HymnRO again. The
-installer still downloads and configures the game runtimes and prefixes itself.
+`apt-get` command to run manually; install those packages and run Install HymnRO Runners again. The
+installer downloads and configures Proton runners and Linux runtime components, but not the game.
 
-The launcher looks for `HymnRO.exe` and `HymnRO Patcher.exe` in the saved game folder, beside the
-AppImage, in the current folder, and one level below those locations. If found, Install HymnRO
-passes that folder to the installer automatically, so you can keep the AppImage beside the game.
+The launcher requires a valid HymnRO directory containing both `HymnRO.exe` and `HymnRO Patcher.exe`
+before it opens. It looks in the saved game folder, beside the AppImage, in the current folder, and
+one level below those locations. If found, Install/Repair HymnRO Runners passes that folder to the installer
+automatically, so you can keep the AppImage beside the game. The runner also blocks launch and setup
+commands when either executable is missing; `--check` reports the missing files.
 
-The launcher window is a software-composited WebView2 page: the window maps at once but its page
-renders slowly — anywhere from 1 to 6 minutes — so a flat blue window at first is normal. Wait for
-the news list and the login form instead of clicking, moving or restarting it. `run_hymnro.sh` prints
-that reminder; and when the patcher exits by itself
-it has just finished an update, so the script restarts it (up to twice).
+The patcher window is a software-composited WebView2 page: the window maps at once but its page can
+take 1 to 6 minutes to appear, so a flat blue window at first is normal. The patcher owns the login
+and SSO token flow; there is no supported launcher-side switch to skip WebView2 initialization and
+start the client directly. The safe path is the configured Wine 11 patcher runner, its in-prefix
+WebView2 runtime, and the compatibility settings checked by preflight. Wait for the news list and
+login form instead of clicking, moving or restarting it. The launcher status explains when WebView2
+is loading; the render probe begins sampling as soon as the window appears and reports while it
+waits. When the patcher exits by itself it has just finished an update, so the script restarts it
+(up to twice).
 
-Both scripts work from any folder. The installer finds the client when it sits **inside** the game
+The installer can be invoked from any folder. It finds the client when it sits **inside** the game
 folder or **one level above** it (subfolders named `Prefixes`, `runtimes`, `downloads`, `logs` and
-dot-folders are skipped); otherwise it asks, or pass `--dir PATH`. That path is stored in
-`~/.config/hymnro/linux.env`, and `run_hymnro.sh` reads it rather than searching — if you move the
-client, re-run the installer with `--dir` (or edit that one line).
+dot-folders are skipped); otherwise it asks, or pass `--dir PATH`. The Launcher itself only opens
+when it finds a valid HymnRO directory. The game path is stored in `~/.config/hymnro/linux.env`, and
+`run_hymnro.sh` reads it rather than searching — if you move the client, re-run the installer with
+`--dir` (or edit that one line).
 
 Login happens **only** inside `HymnRO Patcher.exe`: it authenticates, receives the SSO token and
 spawns `HymnRO.exe` with it as a child. There is no way around it — `token.php` refuses scripted
 logins (`{"code":"launcher_outdated"}`), and a `HymnRO.exe` started without that token reaches the
 login screen and quits by itself after ~30 s. So the script never logs in on your behalf: it lets the
-patcher run, then copies the patcher's own spawn command line onto the GEPard-friendly build, where
+patcher run, then copies the patcher's own spawn command line onto the Gepard-friendly build, where
 the game window appears (`HymnRO: Requiem of Dreams`).
 
 | Command | What it does |
@@ -200,20 +217,20 @@ the game window appears (`HymnRO: Requiem of Dreams`).
 | `run_hymnro.sh --setup` | open `Setup.exe` (or `opensetup.exe`) from the configured game folder in the client prefix |
 | `run_hymnro.sh --patch` | update only: runs the patcher, watches `HymnPatch.log`, tears the Wine tree down when the log settles |
 | `run_hymnro.sh --client FILE` | replay a launch the relay already captured (`FILE` holds `token userid`, token shredded after reading). Not a login shortcut — the patcher is the only source of a token |
-| `run_hymnro.sh --gepard-test DIR` | is that Proton build usable for `HymnRO.exe`? launches it with no arguments and watches for GEPard's rejection box (a small window titled `gepard.dll`) or an early death; exit 1 = rejected. Probe only — no token, no login |
+| `run_hymnro.sh --gepard-test DIR` | is that Proton build usable for `HymnRO.exe`? launches it with no arguments and watches for Gepard's rejection box (a small window titled `gepard.dll`) or an early death; exit 1 = rejected. Probe only — no token, no login |
 | `run_hymnro.sh --render-test DIR` | does the patcher page actually paint under that Proton build? starts the patcher in a probe prefix, screenshots the largest *viewable* window it owns and counts colours: `>200` painted, `~5` blank, `0` = the grab failed and says nothing. The crop is saved to `~/.local/share/hymnro/logs/render-crop.png` — read the image, not the number |
 | `run_hymnro.sh --reset-profile` | parks the launcher's WebView2 (Chromium) profile — the fast fix when the panel never fills in. Login survives: it lives in `…\HymnROPatcher\login.protected`, not in this profile |
 | `run_hymnro.sh --single` | run both stages in the client prefix, no token relay. Needs the WebView2 runtime inside `pfx/client` — `--check` reports whether it is there. Not the default: the patcher page has never been seen to paint on the Wine 10 client build |
 | `run_hymnro.sh --devtools` | asks WebView2 for a CDP port (currently ignored by this app — see [Known limits](#known-limits)) |
-| `run_hymnro.sh --nvidia` | request NVIDIA PRIME render offload for the game client, `--setup`, and `--gepard-test`; the patcher remains on its normal renderer. DXVK is forced to the first GPU reported by `nvidia-smi` (when available). Requires the matching 32-bit NVIDIA GLX/Vulkan ICD (`libGLX_nvidia.so.0`). Override the detected X provider or GPU model with `HYMNRO_NVIDIA_PROVIDER` or `HYMNRO_NVIDIA_DEVICE`. Cannot be combined with `--single` |
+| `run_hymnro.sh --nvidia` | use NVIDIA PRIME render offload for the game client, `--setup`, and `--gepard-test`; when omitted, a detected integrated Vulkan GPU is preferred via DXVK's device filter, falling back to DXVK's automatic selection if no integrated GPU is found. The patcher remains on its normal renderer. NVIDIA game-client launches use GE-Proton10-22 to avoid Gepard's debugger prompt; install it with `./installer_hymnro_debian.sh --client-runner GE-Proton10-22` if missing. When enabled, DXVK is filtered to the first GPU reported by `nvidia-smi` (when available). Requires the matching 32-bit NVIDIA GLX/Vulkan ICD (`libGLX_nvidia.so.0`). Override the detected X provider or GPU model with `HYMNRO_NVIDIA_PROVIDER` or `HYMNRO_NVIDIA_DEVICE`; override the integrated GPU name with `HYMNRO_INTEGRATED_GPU_DEVICE`. Cannot be combined with `--single` |
 | `run_hymnro.sh --wine CMD…` | run a Wine command in the launcher prefix (`winecfg`, `regedit`, `reg`, `cmd`), also through umu |
 
 Everything Wine-facing is one `umu-run` call: `PROTONPATH` is the chosen runner, `WINEPREFIX` =
 `STEAM_COMPAT_DATA_PATH` = the prefix directory (under umu that directory *is* the prefix — no
-`<compatdata>/pfx` layer), `GAMEID=umu-0` keeps `steam.exe`/`steamclient` out of the tree GEPard
+`<compatdata>/pfx` layer), `GAMEID=umu-0` keeps `steam.exe`/`steamclient` out of the tree Gepard
 inspects, and `PROTON_VERB` is `run` where output is read, `waitforexitandrun` for the two GUI
 launches. umu wraps Proton in its pressure-vessel runtime (`steamrt3` for Proton 10, `steamrt4` for
-11) and GEPard's verdict is the same inside it as running `proton` directly; another umu checkout:
+11) and Gepard's verdict is the same inside it as running `proton` directly; another umu checkout:
 `HYMNRO_UMU=/path/to/umu-run`.
 
 ## What happens during a play session
@@ -269,7 +286,7 @@ replaying the launcher's own child process is the only route that does not modif
    prove nothing. Items 2-4 are what the page needs; the Wine 11 default is simply the stage the player
    logs in on.
 
-**Client / GEPard chain**
+**Client / Gepard chain**
 
 1. `gepard.dll` scans the process for injected/debug modules and for API behaviour that differs
    between Wine versions; Wine 11 and late Wine 10 builds trip it (`A debugger has been found
@@ -283,13 +300,13 @@ replaying the launcher's own child process is the only route that does not modif
 
 ## Verified build matrix
 
-`HymnRO.exe` with no arguments (GEPard verdict):
+`HymnRO.exe` with no arguments (Gepard verdict):
 
 | Proton build | Wine | result |
 |---|---|---|
 | GE-Proton 9-26 | 9.x | client survives |
 | GE-Proton 10-20 / **10-22** | 10.0.x | client survives (10-22 is the default) |
-| GE-Proton 10-34, Proton-CachyOS 11.0, GE-Proton 11-16, **dwproton-11.0-17** | 10-late / 11 | GEPard error box at ~8 s, client dies |
+| GE-Proton 10-34, Proton-CachyOS 11.0, GE-Proton 11-16, **dwproton-11.0-17** | 10-late / 11 | Gepard error box at ~8 s, client dies |
 | dwproton-10.0-26 | 10.0 | client dies at ~8 s, no dialog |
 
 Launcher page (`HymnRO Patcher.exe`), one runtime (`158.0.4370.45`, what the installer ships), same pins,
@@ -307,7 +324,7 @@ Not a probe artifact: the same method captures `notepad` (menu bar, caret, `Ln 1
 
 Every "paints / 84 059 colours" line written earlier that day is void — the probe counted the desktop
 behind an unmapped 1432×776 decoy window — and those void tables are kept, marked as such, in
-`hymnro-webview2-notes.md`. What stands as measured fact is the GEPard line above; the split is the
+`hymnro-webview2-notes.md`. What stands as measured fact is the Gepard line above; the split is the
 default because it is what the player actually plays on, not because any measurement separates the two
 builds for the patcher.
 
@@ -338,9 +355,10 @@ no DirectX install — the launcher is self-contained, the client ships its own 
 DXVK comes with the Proton build.
 
 **No Python anywhere.** Nothing that installs, patches, logs in or plays touches it, and `--render-test`
-does not either: geometry from `xwininfo`, pixels from the compositor's screenshot tool, crop and colour
-count by `ffmpeg` + `od`. The crop is kept at `~/.local/share/hymnro/logs/render-crop.png` and `--check`
-names the tool it will measure with, or the tool that is missing.
+does not either: geometry from `xwininfo`, window state from `xprop`, pixels from the compositor's
+screenshot tool, crop and colour count by `ffmpeg` + `od`. The crop is kept at
+`~/.local/share/hymnro/logs/render-crop.png` and `--check` names the tool it will measure with, or the
+tool that is missing.
 
 The window rectangle is checked against the desktop rectangle from `xwininfo -root` before cropping: this
 launcher habitually sits at `-620,-201`, and cropping the desktop beside it would otherwise read as a
@@ -349,10 +367,11 @@ only a rectangle that is not fully on the desktop is refused).
 
 Optional: the [ntsync](https://github.com/Etsukara/ntsync) kernel module (`/dev/ntsync`). Where `sudo`
 is available the probe packages (`x11-utils` for `xwininfo`/`xprop`, `ffmpeg` for the crop, `vulkan-tools`
-for the device test) are installed too, and they can never fail setup. The screenshot tool is **not**
-installed for you: on Wayland the pixels need `grim` or `cosmic-screenshot`, under X11 they need
-ImageMagick's `import`, and the installer only reports when none of them is present. `--skip-probes`
-leaves even those three untouched.
+for the device test) are installed too, and they can never fail setup. The installer also selects a
+screenshot tool for the active session: `grim` on Wayland (unless `grim` or `cosmic-screenshot` is
+already available), or ImageMagick's `import` on X11. If no graphical session is detected, or package
+installation is unavailable, `--check` reports the missing probe tools. `--skip-probes` leaves the
+probe packages and screenshot tool untouched.
 
 ## Files in this folder
 
@@ -378,7 +397,7 @@ umu keeps its own state: `~/.local/share/umu` (`steamrt3`, `steamrt4`, `umu-shim
 | `terminate called after throwing an instance of 'dxvk::DxvkError'` — the patcher opens and closes immediately, no window | DXVK got no Vulkan device. `run_hymnro.sh --check` now separates the two causes: `vulkan 32-bit ICD: …` (empty on a fresh install — fix with `sudo apt-get install -y mesa-vulkan-drivers:i386`, or `libnvidia-gl-<version>:i386` on NVIDIA) and `vulkan device: …` (missing driver — check the GPU driver, and the lines above the throw in `~/.local/share/hymnro/logs/patcher.log`). Temporary way past it for the *patcher* only: `PROTON_USE_WINED3D=1 ./run_hymnro.sh --ui` (OpenGL path, no Vulkan; honoured by both runners) |
 | dialog: `Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException` | runtime missing in the **launcher** prefix, or `x86/EBWebView` absent (32-bit launcher). Re-run the installer with `--webview2-dir` |
 | `Prefix has an invalid version` | a prefix was opened by a different Proton build — one prefix per build, use `$HYMNRO_STATE/pfx/{client,launcher}` |
-| `A debugger has been found running in your system.` then client exits | that build is rejected by GEPard; put the client on GE-Proton 10-22 (`--gepard-test <dir>` to check a candidate) |
+| `A debugger has been found running in your system.` then client exits | that build is rejected by Gepard; put the client on GE-Proton 10-22 (`--gepard-test <dir>` to check a candidate) |
 | `umu-run not found: install umu-launcher …` | install it (see [Dependencies](#dependencies)) or set `HYMNRO_UMU=/path/to/umu-run` in `~/.config/hymnro/linux.env` |
 | nothing captured after pressing Run | the patcher never spawned the client (login failed, or the patch phase is still running); see `~/.local/share/hymnro/logs/patcher.log` and `HymnPatch.log` |
 | `{"code":"launcher_outdated"}` from `token.php` | expected for any scripted call — the token only comes from the launcher's own child process |
@@ -408,12 +427,12 @@ Both Proton checksums are pinned in the installer and verified before extraction
   `@` (Shift+2) was intended — reported, not yet reproduced under measurement, not yet worked
   around. Synthetic XTEST keystrokes did not land at all, but that test is inconclusive because the
   launcher window cannot be moved on-screen programmatically here, so no click could focus the field.
-* **GEPard trigger is not identified.** The pass/fail line between Wine builds is empirical. It does
+* **Gepard trigger is not identified.** The pass/fail line between Wine builds is empirical. It does
   not depend on the launcher stack: running Proton directly or inside umu-launcher's pressure-vessel
   container gives the same verdict (measured both ways, 2026-12-01). A future Wine/Proton update may
   need re-testing: `run_hymnro.sh --gepard-test <dir>`, whose rejection signal is a small window
   titled `gepard.dll` — the *healthy* client window is titled `HymnRO | Gepard Shield 3.0 (build …)`,
-  so grepping window titles for "gepard" alone is not enough.
+  so grepping window titles for "Gepard" alone is not enough.
 
 * **Pixel measurement depends on the session type.** On a Wayland session (COSMIC/Smithay here) the
    game's windows are XWayland windows: `XGetImage` on them returns `BadDrawable`, `COMPOSITE` is not
@@ -433,4 +452,4 @@ Both Proton checksums are pinned in the installer and verified before extraction
   client invocation, `run_hymnro.sh` needs its capture pattern updated (it copies the argv verbatim
   today, so only a change in *how the child is spawned* would break it).
 * The 3D client under GE-Proton 10-22 uses DXVK; HDR/wayland-native/path of `proton-ge-custom`
-  11-series builds is unavailable because GEPard rejects them.
+  11-series builds is unavailable because Gepard rejects them.

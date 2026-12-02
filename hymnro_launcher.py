@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QProcess, QTimer, Qt
+from PyQt6.QtCore import QProcess, QSize, QTimer, Qt
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -23,7 +23,9 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QTabWidget,
     QVBoxLayout,
@@ -149,7 +151,10 @@ class HymnROLauncher(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("HymnRO Linux Launcher")
-        self.resize(900, 650)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
+        self.compact_window_size = QSize(900, 650)
+        self.expanded_window_size = QSize(1000, 700)
+        self.setFixedSize(self.compact_window_size)
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -169,6 +174,9 @@ class HymnROLauncher(QMainWindow):
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.log.setMaximumBlockCount(10000)
+        self.logs_visible = False
+        self.expected_gpu_description = "Checking…"
         self.process_runner = ProcessRunner(
             self.log,
             self.status,
@@ -180,6 +188,14 @@ class HymnROLauncher(QMainWindow):
         self.stop_buttons = []
         self.input_controls = []
         self.requirement_check_pending = False
+        self.install_check_pending = False
+        self.install_progress_active = False
+        self.install_progress_buffer = ""
+        self.install_progress_step = 0
+        self.install_progress_total = 0
+        self.requirement_output_buffer = ""
+        self.requirement_progress_lines = []
+        self.command_activity_buffer = ""
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.prompt_dialog = None
@@ -187,7 +203,7 @@ class HymnROLauncher(QMainWindow):
         self.tabs = QTabWidget()
         self.launcher_tab_index = self.tabs.addTab(self.build_launch_tab(), "Launcher")
         self.tabs.addTab(self.build_tools_tab(), "Tools")
-        self.tabs.addTab(self.build_credits_tab(), "Credits")
+        self.tabs.addTab(self.build_about_tab(), "About")
         layout.addWidget(self.tabs, 1)
         layout.addWidget(self.status)
         self.setCentralWidget(central)
@@ -218,13 +234,30 @@ class HymnROLauncher(QMainWindow):
                 background: #18212b;
                 border: 1px solid #3b4855;
                 border-radius: 5px;
-                padding: 10px;
+                padding: 6px;
                 color: #c5d0dc;
+                font-size: 11px;
             }
             QFrame#launcherPanel {
                 background: #252f3a;
                 border: 1px solid #3b4855;
                 border-radius: 5px;
+            }
+            QFrame#aboutCard {
+                background: #252f3a;
+                border: 1px solid #3b4855;
+                border-radius: 7px;
+            }
+            QLabel#aboutNotice {
+                background: #183044;
+                border: 1px solid #3b6785;
+                border-radius: 6px;
+                padding: 10px;
+                font-weight: 600;
+            }
+            QLabel#aboutSectionTitle {
+                font-size: 19px;
+                font-weight: 700;
             }
             QTabWidget::pane {
                 border: 1px solid #3b4855;
@@ -270,6 +303,18 @@ class HymnROLauncher(QMainWindow):
                 font-family: monospace;
                 font-size: 11px;
             }
+            QProgressBar {
+                background: #171f27;
+                border: 1px solid #3b4855;
+                border-radius: 4px;
+                color: #e7edf3;
+                text-align: center;
+                min-height: 16px;
+            }
+            QProgressBar::chunk {
+                background: #4b8db5;
+                border-radius: 3px;
+            }
             QCheckBox { spacing: 8px; }
         """)
 
@@ -288,16 +333,16 @@ class HymnROLauncher(QMainWindow):
         actions_layout.setContentsMargins(10, 10, 10, 10)
         actions_layout.setSpacing(8)
 
-        options = QHBoxLayout()
         self.nvidia = QCheckBox("Use NVIDIA GPU offload")
-        self.nvidia.setToolTip("Force NVIDIA PRIME offload for supported client launches.")
-        self.relay = QCheckBox("Relay launch from the HymnRO Patcher")
-        self.relay.setChecked(True)
-        options.addWidget(self.nvidia)
-        options.addWidget(self.relay)
-        options.addStretch()
-        actions_layout.addLayout(options)
-        self.command_controls.extend((self.nvidia, self.relay))
+        self.nvidia.setToolTip(
+            "When enabled, use NVIDIA PRIME offload. When unchecked, prefer the "
+            "integrated GPU if one is detected."
+        )
+        self.nvidia.toggled.connect(self.gpu_selection_changed)
+
+        actions_title = QLabel("Quick actions")
+        actions_title.setStyleSheet("font-weight: 700;")
+        actions_layout.addWidget(actions_title)
 
         play = QPushButton("Play HymnRO")
         play.setMinimumHeight(42)
@@ -315,12 +360,26 @@ class HymnROLauncher(QMainWindow):
             self.command_controls.append(button)
         actions_layout.addLayout(action_buttons)
 
-        install = QPushButton("Install HymnRO")
-        install.setToolTip("Install or repair the HymnRO Linux setup.")
+        install = QPushButton("Install HymnRO Runners")
+        install.setToolTip("Install or repair HymnRO runners and Linux runtime components.")
         install.setMinimumHeight(36)
         install.clicked.connect(self.install)
         actions_layout.addWidget(install)
+        self.install_button = install
         self.command_controls.append(install)
+
+        self.install_progress_status = QLabel("Installation progress")
+        self.install_progress_status.setObjectName("description")
+        self.install_progress_status.setVisible(False)
+        actions_layout.addWidget(self.install_progress_status)
+        self.install_progress = QProgressBar()
+        self.install_progress.setRange(0, 100)
+        self.install_progress.setValue(0)
+        self.install_progress.setToolTip(
+            "The bar stays active during setup; the label shows the current installer stage."
+        )
+        self.install_progress.setVisible(False)
+        actions_layout.addWidget(self.install_progress)
 
         actions_layout.addStretch()
         columns.addWidget(actions_panel, 1)
@@ -337,6 +396,7 @@ class HymnROLauncher(QMainWindow):
         requirements_header.addWidget(requirements_title)
         requirements_header.addStretch()
         check = QPushButton("Check")
+        self.check_button = check
         check.clicked.connect(self.check)
         check.setMinimumHeight(30)
         requirements_header.addWidget(check)
@@ -355,6 +415,7 @@ class HymnROLauncher(QMainWindow):
             ("appcompat", "Application compatibility"),
             ("gpu", "Graphics device"),
             ("vulkan", "32-bit Vulkan driver"),
+            ("render_tools", "Render probe tools"),
             ("overall", "Overall preflight"),
         )
         for row, (key, title) in enumerate(requirements):
@@ -369,39 +430,59 @@ class HymnROLauncher(QMainWindow):
         requirements_layout.addLayout(grid)
         self.config_summary = QLabel()
         self.config_summary.setObjectName("configSummary")
-        self.config_summary.setWordWrap(True)
-        self.config_summary.setMinimumHeight(66)
-        self.config_summary.setMaximumHeight(96)
+        self.config_summary.setWordWrap(False)
+        self.config_summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.config_summary.setMinimumHeight(78)
+        self.config_summary.setMaximumHeight(86)
         requirements_layout.addWidget(self.config_summary)
+        requirements_layout.addWidget(self.nvidia)
+        self.nvidia.setVisible(False)
+        self.command_controls.append(self.nvidia)
         requirements_layout.addStretch()
         columns.addWidget(requirements_panel, 1)
         layout.addLayout(columns, 1)
 
+        self.log_panel = QFrame()
+        self.log_panel.setObjectName("launcherPanel")
+        log_panel_layout = QVBoxLayout(self.log_panel)
+        log_panel_layout.setContentsMargins(14, 12, 14, 12)
+        log_panel_layout.setSpacing(10)
+
         log_header = QHBoxLayout()
+        log_header.setSpacing(10)
         log_title = QLabel("Command logs")
         log_title.setStyleSheet("font-weight: 700;")
         log_header.addWidget(log_title)
         log_header.addStretch()
         clear = QPushButton("Clear")
         clear.clicked.connect(self.log.clear)
-        clear.setMinimumHeight(28)
+        clear.setMinimumSize(72, 36)
         respond = QPushButton("Respond")
         respond.setToolTip("Answer the current installer or command prompt.")
         respond.clicked.connect(self.open_prompt_dialog)
-        respond.setMinimumHeight(28)
-        stop = QPushButton("Stop command")
+        respond.setMinimumSize(90, 36)
+        stop = QPushButton("Stop Command")
         stop.clicked.connect(self.stop)
-        stop.setMinimumHeight(28)
+        stop.setMinimumSize(126, 36)
         log_header.addWidget(clear)
         log_header.addWidget(respond)
         log_header.addWidget(stop)
-        layout.addLayout(log_header)
+        log_panel_layout.addLayout(log_header)
         self.stop_buttons.append(stop)
         self.input_controls.append(respond)
 
-        self.log.setMinimumHeight(92)
-        self.log.setMaximumHeight(145)
-        layout.addWidget(self.log, 1)
+        self.log.setMinimumHeight(118)
+        self.log.setMaximumHeight(180)
+        log_panel_layout.addWidget(self.log)
+        self.log_panel.setVisible(False)
+        layout.addWidget(self.log_panel)
+
+        logs_toggle_layout = QHBoxLayout()
+        logs_toggle_layout.addStretch()
+        self.logs_toggle_button = QPushButton("Show logs")
+        self.logs_toggle_button.clicked.connect(self.toggle_logs)
+        logs_toggle_layout.addWidget(self.logs_toggle_button)
+        layout.addLayout(logs_toggle_layout)
         return page
 
     def build_tools_tab(self):
@@ -433,7 +514,7 @@ class HymnROLauncher(QMainWindow):
         probe_buttons = QHBoxLayout()
         render = QPushButton("WebView2 render probe")
         render.clicked.connect(self.render_test)
-        gepard = QPushButton("GEPard compatibility probe")
+        gepard = QPushButton("Gepard compatibility probe")
         gepard.clicked.connect(self.gepard_test)
         probe_buttons.addWidget(render)
         probe_buttons.addWidget(gepard)
@@ -470,26 +551,88 @@ class HymnROLauncher(QMainWindow):
         layout.addStretch()
         return page
 
-    def build_credits_tab(self):
+    def build_about_tab(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
-        heading = QLabel("Credits")
+        heading = QLabel("HymnRO Linux Launcher")
         heading.setObjectName("heading")
         layout.addWidget(heading)
+        subtitle = QLabel("Your control center for running HymnRO on Linux.")
+        subtitle.setObjectName("description")
+        layout.addWidget(subtitle)
+
+        notice = QLabel(
+            "<b>Unofficial community launcher.</b> This does not replace the HymnRO Patcher. "
+            "The official patcher still handles game updates, authentication, and launching."
+        )
+        notice.setObjectName("aboutNotice")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+
+        cards = QHBoxLayout()
+        cards.setSpacing(12)
+        features_card = QFrame()
+        features_card.setObjectName("aboutCard")
+        features_layout = QVBoxLayout(features_card)
+        features_layout.setContentsMargins(16, 14, 16, 14)
+        features_layout.setSpacing(8)
+        features_title = QLabel("Features")
+        features_title.setObjectName("aboutSectionTitle")
+        features_layout.addWidget(features_title)
+        features = QLabel(
+            "<b>Launch and manage</b>"
+            "<ul>"
+            "<li>Play, patch, or open Game Setup from one launcher.</li>"
+            "<li>Relay launches through the HymnRO Patcher by default.</li>"
+            "<li>Find and validate your existing local game files; never downloads the game.</li>"
+            "</ul>"
+            "<b>Choose your graphics</b>"
+            "<ul>"
+            "<li>Switch between the detected integrated GPU and NVIDIA PRIME offload.</li>"
+            "<li>See the expected GPU for setup and game before launching.</li>"
+            "</ul>"
+            "<b>Stay informed</b>"
+            "<ul>"
+            "<li>Install or repair runners, prefixes, WebView2, and compatibility settings.</li>"
+            "<li>Check requirements, probe WebView2 and Gepard, and reset the WebView2 profile.</li>"
+            "<li>Follow setup progress, logs, prompts, and running commands.</li>"
+            "</ul>"
+        )
+        features.setTextFormat(Qt.TextFormat.RichText)
+        features.setWordWrap(True)
+        features_layout.addWidget(features)
+        features_layout.addStretch()
+        cards.addWidget(features_card, 2)
+
+        credits_card = QFrame()
+        credits_card.setObjectName("aboutCard")
+        credits_layout = QVBoxLayout(credits_card)
+        credits_layout.setContentsMargins(16, 14, 16, 14)
+        credits_layout.setSpacing(8)
+        credits_title = QLabel("Credits")
+        credits_title.setObjectName("aboutSectionTitle")
+        credits_layout.addWidget(credits_title)
+        version = QLabel(f"Version {VERSION}")
+        version.setObjectName("description")
+        credits_layout.addWidget(version)
         credits = QLabel(
-            f'<b>Version:</b> {VERSION}<br><br>'
-            '<b>Initial creation of the Linux scripts:</b> '
-            '<a href="https://github.com/ETomberg391">Dundell2</a><br><br>'
-            '<b>Launcher, subsequent updates, and parts of the implementation approach:</b> '
-            '<a href="https://github.com/vavedev">vavedev</a>'
+            "<b>Initial Linux scripts</b><br>"
+            '<a style="color:#7dc8ff;" href="https://github.com/ETomberg391">Dundell2</a>'
+            "<p>Original installation and run scripts.</p>"
+            "<b>Launcher and continued development</b><br>"
+            '<a style="color:#7dc8ff;" href="https://github.com/vavedev">vavedev</a>'
+            "<p>Launcher, maintenance, and subsequent updates.</p>"
         )
         credits.setOpenExternalLinks(True)
         credits.setTextFormat(Qt.TextFormat.RichText)
         credits.setWordWrap(True)
-        layout.addWidget(credits)
+        credits_layout.addWidget(credits)
+        credits_layout.addStretch()
+        cards.addWidget(credits_card, 1)
+        layout.addLayout(cards, 1)
         layout.addStretch()
         return page
 
@@ -516,16 +659,18 @@ class HymnROLauncher(QMainWindow):
         umu = self.config_value("HYMNRO_UMU") or "umu-run"
         self.config_summary.setText(
             f"Game: {game_path}\n"
-            f"Client: {Path(client_runner).name or '(not configured)'} | "
-            f"Patcher: {Path(launcher_runner).name or '(not configured)'} | "
-            f"umu: {Path(umu).name}"
+            f"Client: {Path(client_runner).name or '(not configured)'}\n"
+            f"Patcher: {Path(launcher_runner).name or '(not configured)'}\n"
+            f"Expected GPU: {self.expected_gpu_description}"
         )
         self.config_summary.setToolTip(
             f"Game: {game_path}\nClient Proton: {client_runner or '(not configured)'}\n"
-            f"Launcher Proton: {launcher_runner or '(not configured)'}\numu-run: {umu}"
+            f"Launcher Proton: {launcher_runner or '(not configured)'}\n"
+            f"Expected GPU: {self.expected_gpu_description}\numu-run: {umu}"
         )
         if hasattr(self, "probe_runner"):
             self.probe_runner.setText(client_runner)
+        self.update_install_button_text()
         self.update_action_states()
 
     def center_on_screen(self):
@@ -632,16 +777,57 @@ class HymnROLauncher(QMainWindow):
         self.tabs.setCurrentIndex(self.launcher_tab_index)
         if not RUNNER.is_file():
             self.log.appendPlainText(f"Launcher script not found: {RUNNER}")
-            self.requirement_check_pending = False
+            self.expected_gpu_description = "Unavailable (runner script missing)"
+            self.refresh_status()
+            if self.requirement_check_pending:
+                self.requirement_check_pending = False
+                self.check_button.setText("Check")
+                for key, state in self.requirement_labels.items():
+                    if key == "overall":
+                        continue
+                    state.setText("Not checked")
+                    state.setStyleSheet("color: #b7c1cc;")
+                    state.setToolTip("The preflight script is unavailable.")
+                self.set_requirement_status(
+                    "overall", False, f"Launcher script not found: {RUNNER}"
+                )
+                self.update_install_button_text()
+                self.status.setText("Preflight script is missing")
             return
         self.prompt_buffer = ""
         self.last_prompt = ""
+        self.command_activity_buffer = ""
         self.process_runner.start(["bash", str(RUNNER), *args])
+
+    def toggle_logs(self):
+        self.logs_visible = not self.logs_visible
+        self.log_panel.setVisible(self.logs_visible)
+        self.logs_toggle_button.setText("Hide logs" if self.logs_visible else "Show logs")
+        target_size = (
+            self.expanded_window_size if self.logs_visible else self.compact_window_size
+        )
+        if self.logs_visible:
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen:
+                available = screen.availableGeometry()
+                target_size = QSize(
+                    min(
+                        target_size.width(),
+                        max(self.compact_window_size.width(), available.width() - 32),
+                    ),
+                    min(
+                        target_size.height(),
+                        max(self.compact_window_size.height(), available.height() - 40),
+                    ),
+                )
+        self.setFixedSize(target_size)
+        self.center_on_screen()
 
     def install(self):
         self.tabs.setCurrentIndex(self.launcher_tab_index)
         if not INSTALLER.is_file():
             self.log.appendPlainText(f"Installer script not found: {INSTALLER}")
+            self.status.setText("Installer script is missing")
             return
         args = []
         game_dir = self.detect_game_directory()
@@ -649,15 +835,26 @@ class HymnROLauncher(QMainWindow):
             args = ["--dir", str(game_dir)]
         self.prompt_buffer = ""
         self.last_prompt = ""
+        self.command_activity_buffer = ""
+        self.install_check_pending = True
+        self.install_progress_active = True
+        self.install_progress_buffer = ""
+        self.install_progress_step = 0
+        self.install_progress_total = 0
+        self.install_progress_status.setText("Preparing installation…")
+        self.install_progress.setRange(0, 0)
+        self.install_progress.setFormat("")
+        self.install_progress_status.setVisible(True)
+        self.install_progress.setVisible(True)
         self.process_runner.start(["bash", str(INSTALLER), *args])
+        if self.process_runner.is_running():
+            self.status.setText("Installing HymnRO runners…")
 
     def nvidia_args(self):
         return ["--nvidia"] if self.nvidia.isChecked() else []
 
     def play(self):
         args = self.nvidia_args()
-        if not self.relay.isChecked():
-            args.append("--single")
         self.run_script(args)
 
     def patch(self):
@@ -668,14 +865,41 @@ class HymnROLauncher(QMainWindow):
 
     def check(self):
         self.requirement_check_pending = True
-        self.requirement_log_start = len(self.log.toPlainText())
+        self.requirement_output_buffer = ""
+        self.requirement_progress_lines = []
         self.reset_requirement_status()
+        self.expected_gpu_description = "Checking…"
+        self.refresh_status()
         self.run_script(["--check", *self.nvidia_args()])
+        if self.process_runner.is_running():
+            self.status.setText("Checking requirements…")
+
+    def gpu_selection_changed(self):
+        self.check()
 
     def check_on_startup(self):
+        if not self.detect_game_directory():
+            self.expected_gpu_description = "Unavailable (game folder not found)"
+            self.refresh_status()
+            for state in self.requirement_labels.values():
+                state.setText("Game folder not found")
+                state.setStyleSheet("color: #f08a8a;")
+                state.setToolTip(
+                    "The launcher requires HymnRO.exe and HymnRO Patcher.exe "
+                    "in a configured or detected game folder."
+                )
+            self.status.setText("HymnRO game folder not found")
+            self.update_install_button_text()
+            return
         if self.active_hymnro_processes():
+            self.expected_gpu_description = "Close HymnRO to check"
+            self.refresh_status()
             for state in self.requirement_labels.values():
                 state.setText("Close game to check")
+                state.setStyleSheet("color: #f5cb70;")
+                state.setToolTip("Requirements are not checked while HymnRO is running.")
+            self.status.setText("Close HymnRO to check requirements")
+            self.update_install_button_text()
             return
         self.check()
 
@@ -693,23 +917,243 @@ class HymnROLauncher(QMainWindow):
         self.process_runner.stop()
 
     def handle_process_output(self, text):
+        if self.install_progress_active:
+            self.install_progress_buffer += text.replace("\r", "\n")
+            while "\n" in self.install_progress_buffer:
+                line, self.install_progress_buffer = self.install_progress_buffer.split("\n", 1)
+                self.update_install_progress(line)
+        else:
+            self.update_command_activity(text)
+
+        if self.requirement_check_pending:
+            self.requirement_output_buffer += text.replace("\r", "\n")
+            while "\n" in self.requirement_output_buffer:
+                line, self.requirement_output_buffer = self.requirement_output_buffer.split("\n", 1)
+                self.update_requirement_progress(line)
+
         self.prompt_buffer = (self.prompt_buffer + text)[-2000:]
         if not self.process_runner.is_running() or self.prompt_dialog:
             return
         line = self.prompt_buffer.rsplit("\n", 1)[-1]
         prompt = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
         lowered = prompt.casefold()
-        known_prompt = any(
-            phrase in lowered
-            for phrase in (
-                "is hymnro already installed?",
-                "install folder (",
-                "download the client into which folder",
-            )
-        )
+        known_prompt = "game folder (needs hymnro.exe" in lowered
         if known_prompt and prompt.endswith(":") and prompt != self.last_prompt:
             self.last_prompt = prompt
             QTimer.singleShot(0, self.open_prompt_dialog)
+
+    def update_install_progress(self, raw_line):
+        line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw_line).strip()
+        match = re.match(r"^==\s*(\d+)\s*/\s*(\d+)\s*(.*)$", line)
+        if match:
+            self.install_progress_step = int(match.group(1))
+            self.install_progress_total = int(match.group(2))
+            title = match.group(3).strip()
+            self.install_progress.setRange(0, 0)
+            self.install_progress.setFormat("")
+            self.install_progress_status.setText(
+                f"Installing · step {self.install_progress_step}/"
+                f"{self.install_progress_total}: {title}"
+            )
+            self.status.setText(
+                f"Installing: step {self.install_progress_step}/"
+                f"{self.install_progress_total} — {title}"
+            )
+        elif "setup complete" in line.casefold():
+            total = self.install_progress_total
+            if total:
+                self.install_progress.setRange(0, total)
+                self.install_progress.setValue(total)
+                self.install_progress.setFormat(f"All {total} stages complete")
+            self.install_progress_status.setText(
+                "Installation complete; starting the launcher…" if "starting run_hymnro" in line
+                else "Installation complete."
+            )
+            self.status.setText(self.install_progress_status.text())
+            self.install_progress_active = False
+
+    def update_command_activity(self, text):
+        self.command_activity_buffer = (self.command_activity_buffer + text)[-4000:]
+        lowered = self.command_activity_buffer.casefold()
+        activities = (
+            ("patcher starting on", "Starting HymnRO Patcher…"),
+            (
+                "rendering takes 1 to 6 minutes here",
+                "Patcher WebView2 is loading; this can take 1–6 minutes…",
+            ),
+            (
+                "waiting up to 15 min for the patcher to spawn",
+                "Waiting for Patcher login; WebView2 may need up to 6 minutes…",
+            ),
+            ("captured launch:", "Patcher login complete; preparing the game client…"),
+            ("relaunching the same command line", "Starting the HymnRO client…"),
+            ("starting hymnro.exe", "Starting the HymnRO client…"),
+        )
+        matches = [
+            (lowered.rfind(marker), status)
+            for marker, status in activities
+            if marker in lowered
+        ]
+        if matches:
+            self.status.setText(max(matches)[1])
+
+    def update_requirement_progress(self, raw_line):
+        line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw_line).strip()
+        if not line:
+            return
+        self.requirement_progress_lines.append(line)
+
+        def checking(key, description, detail=""):
+            state = self.requirement_labels[key]
+            state.setText("Checking…")
+            state.setStyleSheet("color: #f5cb70;")
+            state.setToolTip(detail or f"Checking {description}.")
+            self.status.setText(f"Checking {description}…")
+
+        def finish(key, passed, detail):
+            self.set_requirement_status(key, passed, detail)
+
+        lines = self.requirement_progress_lines
+        if line.startswith("graphics target:"):
+            self.expected_gpu_description = line.partition(":")[2].strip()
+            self.refresh_status()
+            return
+        if line.startswith("graphics nvidia:"):
+            self.nvidia.setVisible(bool(line.partition(":")[2].strip()))
+            return
+        if line.startswith("vulkan ") and "device:" in line:
+            self.nvidia.setVisible("nvidia" in line.casefold())
+
+        if line.startswith("runner "):
+            expected = {
+                Path(value).name
+                for value in (
+                    self.config_value("HYMNRO_CLIENT_RUNNER"),
+                    self.config_value("HYMNRO_LAUNCHER_RUNNER"),
+                )
+                if value
+            }
+            results = [item for item in lines if item.startswith("runner ")]
+            found = {
+                parts[1]
+                for item in results
+                if len(parts := item.split()) > 1 and "MISSING" not in item
+            }
+            if expected and len(results) >= len(expected):
+                client_issues = [item for item in lines if item.startswith("client ")]
+                missing = sorted(expected - found)
+                finish(
+                    "runners",
+                    not missing and not client_issues,
+                    "\n".join(results + client_issues)
+                    + (f"\nNot found: {', '.join(missing)}" if missing else ""),
+                )
+            else:
+                checking(
+                    "runners",
+                    "Proton runners",
+                    f"Found {len(results)} of {len(expected)} configured runner result(s).",
+                )
+            return
+
+        if line.startswith("client "):
+            client_issues = [item for item in lines if item.startswith("client ")]
+            if client_issues:
+                finish("runners", False, "\n".join(client_issues))
+            return
+
+        if line.startswith("prefix "):
+            expected = (
+                1
+                if self.config_value("HYMNRO_RELAY").casefold() in ("0", "false")
+                else 2
+            )
+            results = [item for item in lines if item.startswith("prefix ")]
+            valid = [item for item in results if "MISSING" not in item]
+            if len(results) >= expected:
+                finish(
+                    "prefixes",
+                    len(valid) >= expected,
+                    f"Expected {expected} prefix(es); found {len(valid)}.\n" + "\n".join(results),
+                )
+            else:
+                checking(
+                    "prefixes",
+                    "Wine prefixes",
+                    f"Found {len(results)} of {expected} configured prefix result(s).",
+                )
+            return
+
+        if line.startswith("webview2 "):
+            if "x86 EBWebView" in line:
+                finish("webview2", True, line)
+            elif any(term in line for term in ("MISSING", "env points at", "not inside")):
+                finish("webview2", False, line)
+            else:
+                checking("webview2", "WebView2 runtime", line)
+            return
+
+        if line.startswith("appcompat "):
+            expected = (
+                1
+                if self.config_value("HYMNRO_RELAY").casefold() in ("0", "false")
+                else 2
+            )
+            results = [item for item in lines if item.startswith("appcompat ")]
+            if len(results) >= expected:
+                finish(
+                    "appcompat",
+                    all("both executables" in item for item in results),
+                    "\n".join(results),
+                )
+            else:
+                checking(
+                    "appcompat",
+                    "application compatibility",
+                    f"Checked {len(results)} of {expected} prefix(es).",
+                )
+            return
+
+        if line.startswith("gpu "):
+            finish("gpu", "/dev/dri present" in line, line)
+            self.status.setText("Checking 32-bit Vulkan driver…")
+            return
+
+        if line.startswith("vulkan "):
+            if any(term in line for term in ("32-bit ICD:", "NO 32-bit ICD", "no /usr/lib/i386-linux-gnu")):
+                finish(
+                    "vulkan",
+                    "32-bit ICD:" in line and "NO 32-bit ICD" not in line,
+                    line,
+                )
+                self.status.setText("Checking render probe tools…")
+            elif "vulkaninfo got no device" in line:
+                finish("vulkan", False, line)
+            return
+
+        if line.startswith("probe "):
+            ready = (
+                "xwininfo + xprop +" in line
+                and "+ ffmpeg colour count" in line
+            )
+            finish("render_tools", ready, line)
+            self.status.setText("Checking HymnRO game files…")
+            return
+
+        if line.startswith("game-files "):
+            finish(
+                "game",
+                "present: HymnRO.exe and HymnRO Patcher.exe" in line,
+                "\n".join(
+                    item
+                    for item in lines
+                    if item.startswith(("game ", "game-files "))
+                ),
+            )
+            return
+
+        if "=> looks complete" in line or "=> fix the items above" in line:
+            finish("overall", "=> looks complete" in line, line)
 
     def open_prompt_dialog(self):
         if not self.process_runner.is_running() or self.prompt_dialog:
@@ -769,9 +1213,38 @@ class HymnROLauncher(QMainWindow):
 
     def reset_requirement_status(self):
         for state in self.requirement_labels.values():
-            state.setText("Not checked")
-            state.setStyleSheet("color: #b7c1cc;")
+            state.setText("Checking…")
+            state.setStyleSheet("color: #f5cb70;")
             state.setToolTip("Requirement check is running.")
+        self.check_button.setText("Checking…")
+        self.status.setText("Checking requirements…")
+        self.update_install_button_text()
+
+    def update_install_button_text(self):
+        if not hasattr(self, "install_button"):
+            return
+        core_requirements = (
+            "game",
+            "runners",
+            "prefixes",
+            "webview2",
+            "appcompat",
+            "gpu",
+            "vulkan",
+            "overall",
+        )
+        ready = all(
+            self.requirement_labels[key].text() == "✓ Passed"
+            for key in core_requirements
+        )
+        self.install_button.setText(
+            "Repair HymnRO Runners" if ready else "Install HymnRO Runners"
+        )
+        self.install_button.setToolTip(
+            "Repair or reconfigure HymnRO runners and Linux runtime components."
+            if ready
+            else "Install HymnRO runners and configure prefixes, WebView2, and compatibility."
+        )
 
     def set_requirement_status(self, key, passed, tooltip):
         state = self.requirement_labels[key]
@@ -782,13 +1255,52 @@ class HymnROLauncher(QMainWindow):
     def command_finished(self, exit_code):
         if self.prompt_dialog:
             self.prompt_dialog.reject()
+        if self.install_progress_active:
+            if self.install_progress_buffer.strip():
+                self.update_install_progress(self.install_progress_buffer)
+            self.install_progress_buffer = ""
+            self.install_progress_active = False
+            if exit_code == 0:
+                self.install_progress.setRange(0, 100)
+                self.install_progress.setValue(100)
+                self.install_progress.setFormat("Installation complete")
+                self.install_progress_status.setText("Installation complete.")
+            else:
+                total = self.install_progress_total
+                completed = max(0, self.install_progress_step - 1)
+                self.install_progress.setRange(0, 100)
+                self.install_progress.setValue(
+                    int(completed * 100 / total) if total else 0
+                )
+                self.install_progress.setFormat("Installation stopped")
+                self.install_progress_status.setText(
+                    f"Installation stopped at step {self.install_progress_step}/"
+                    f"{total or '?'} (exit code {exit_code})."
+                )
+        check_after_install = self.install_check_pending
+        self.install_check_pending = False
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.refresh_status()
         if self.requirement_check_pending:
-            report = self.log.toPlainText()[self.requirement_log_start :]
+            if self.requirement_output_buffer.strip():
+                self.update_requirement_progress(self.requirement_output_buffer)
+            self.requirement_output_buffer = ""
+            if self.expected_gpu_description == "Checking…":
+                self.expected_gpu_description = "Unavailable (preflight did not report a target)"
+                self.refresh_status()
+            report = "\n".join(self.requirement_progress_lines)
             self.update_requirement_status(report, exit_code)
+            self.requirement_progress_lines = []
             self.requirement_check_pending = False
+            self.check_button.setText("Check")
+            self.status.setText(
+                "Requirements checked"
+                if exit_code == 0
+                else "Requirements need attention"
+            )
+        if check_after_install and exit_code == 0:
+            QTimer.singleShot(100, self.check_on_startup)
 
     def update_requirement_status(self, report, exit_code):
         lines = [
@@ -883,17 +1395,38 @@ class HymnROLauncher(QMainWindow):
             "\n".join(appcompat_lines or ["No application compatibility results were reported."]),
         )
         gpu_lines = [line for line in lines if line.startswith("gpu ")]
+        gpu_devices = [
+            line for line in lines
+            if line.startswith("vulkan ") and "device:" in line
+        ]
         self.set_requirement_status(
             "gpu",
             any("/dev/dri present" in line for line in gpu_lines),
-            "\n".join(gpu_lines or ["No graphics device result was reported."]),
+            "\n".join(
+                gpu_lines + gpu_devices
+                or ["No graphics device result was reported."]
+            ),
         )
         vulkan_lines = [line for line in lines if line.startswith("vulkan ")]
         self.set_requirement_status(
             "vulkan",
             any("32-bit ICD:" in line for line in vulkan_lines)
-            and not any("NO 32-bit ICD" in line for line in vulkan_lines),
+            and not any(
+                term in line
+                for line in vulkan_lines
+                for term in ("NO 32-bit ICD", "vulkaninfo got no device")
+            ),
             "\n".join(vulkan_lines or ["No Vulkan driver results were reported."]),
+        )
+        probe_lines = [line for line in lines if line.startswith("probe ")]
+        probe_ready = any(
+            "xwininfo +" in line and "+ ffmpeg colour count" in line
+            for line in probe_lines
+        )
+        self.set_requirement_status(
+            "render_tools",
+            probe_ready,
+            "\n".join(probe_lines or ["No render probe tool check was reported."]),
         )
         overall_line = next(
             (line for line in lines if "=> looks complete" in line),
@@ -904,6 +1437,7 @@ class HymnROLauncher(QMainWindow):
             exit_code == 0 and overall_line is not None,
             overall_line or "\n".join(lines[-5:]) or "The preflight check produced no output.",
         )
+        self.update_install_button_text()
 
     def choose_probe_runner(self):
         path = QFileDialog.getExistingDirectory(self, "Choose Proton runner")
@@ -935,6 +1469,15 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("HymnRO Linux Launcher")
     window = HymnROLauncher()
+    if not window.detect_game_directory():
+        QMessageBox.critical(
+            None,
+            "HymnRO folder not found",
+            "The launcher needs a folder containing both HymnRO.exe and "
+            "HymnRO Patcher.exe. Configure HYMNRO_GAME or select a location "
+            "where the game folder can be detected.",
+        )
+        return
     window.show()
     window.center_on_screen()
     sys.exit(app.exec())
