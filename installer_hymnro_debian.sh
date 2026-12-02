@@ -47,6 +47,19 @@
 # this script; umu only picks them up through PROTONPATH.
 set -uo pipefail
 
+# The AppImage prepends its bundled libs (libcrypto etc.) to LD_LIBRARY_PATH; host tools such as
+# curl then fail against the system libssl. Drop those entries for everything these scripts spawn.
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  _ld=""
+  IFS=: read -ra _ld_parts <<< "$LD_LIBRARY_PATH"
+  for _p in "${_ld_parts[@]}"; do
+    case "$_p" in */usr/lib/hymnro/_internal*|"${APPDIR:-/nonexistent}"/*) continue ;; esac
+    _ld="${_ld:+$_ld:}$_p"
+  done
+  if [ -n "$_ld" ]; then export LD_LIBRARY_PATH="$_ld"; else unset LD_LIBRARY_PATH; fi
+  unset _ld _ld_parts _p
+fi
+
 STATE=${HYMNRO_STATE:-$HOME/.local/share/hymnro}
 RUNNERS=$STATE/runners
 PFX=$STATE/pfx
@@ -84,6 +97,65 @@ ask() { # ask <prompt> <default> - the question and the echoed answer go to **st
   printf '%s\n' "$reply" >&2
   printf '%s' "$reply"
 }
+# ------------------------------------------------------------------ privilege helpers
+# Both helpers authenticate lazily and only once per run.
+PRIV_DIR=""; PRIV_SEQ=0; PRIV_KEEP=""
+priv_sudo() {
+  if [ -z "$PRIV_KEEP" ]; then
+    sudo -v || return 1
+    ( while kill -0 $$ 2>/dev/null; do sleep 50; sudo -n -v 2>/dev/null || exit 0; done ) &
+    PRIV_KEEP=$!
+  fi
+  DEBIAN_FRONTEND=noninteractive sudo -E "$@"
+}
+
+# pkexec asks on every call, so one pkexec starts a root worker that runs only apt-get/dpkg
+# requests from this installer (passed as a string, not a file, so it cannot be swapped).
+PRIV_WORKER='
+d=$1; owner=$2
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
+exec 3<>"$d/req"
+: > "$d/ready"
+while kill -0 "$owner" 2>/dev/null; do
+  IFS= read -r -t 2 -u 3 id || continue
+  [ "$id" = quit ] && break
+  [[ $id =~ ^[0-9]+$ ]] || continue
+  mapfile -d "" -t argv < "$d/a.$id"
+  cli=$(< "$d/p.$id")
+  [[ $cli =~ ^[0-9]+$ ]] || continue
+  case "${argv[0]:-}" in
+    apt-get|dpkg) "${argv[@]}" >"/proc/$cli/fd/1" 2>"/proc/$cli/fd/2" </dev/null; rc=$? ;;
+    *) rc=126 ;;
+  esac
+  echo "$rc" > "$d/rc.$id.tmp"; mv "$d/rc.$id.tmp" "$d/rc.$id"
+done
+'
+priv_pkexec() {
+  local id rc i
+  if [ -z "$PRIV_DIR" ]; then
+    PRIV_DIR=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hymnro-priv.XXXXXX") || return 1
+    mkfifo -m 600 "$PRIV_DIR/req"
+    pkexec bash -c "$PRIV_WORKER" hymnro-priv "$PRIV_DIR" "$$" &
+    for i in $(seq 1 600); do [ -e "$PRIV_DIR/ready" ] && break; sleep 0.5; done
+    [ -e "$PRIV_DIR/ready" ] || { bad "authorization was not granted"; PRIV_DIR=""; return 1; }
+    trap priv_stop EXIT
+  fi
+  PRIV_SEQ=$((PRIV_SEQ + 1)); id=$PRIV_SEQ
+  printf '%s\0' "$@" > "$PRIV_DIR/a.$id"
+  printf '%s' "$$" > "$PRIV_DIR/p.$id"
+  printf '%s\n' "$id" > "$PRIV_DIR/req"
+  until [ -e "$PRIV_DIR/rc.$id" ]; do sleep 0.2; done
+  rc=$(< "$PRIV_DIR/rc.$id")
+  rm -f "$PRIV_DIR/a.$id" "$PRIV_DIR/p.$id" "$PRIV_DIR/rc.$id"
+  return "$rc"
+}
+priv_stop() {
+  [ -n "$PRIV_DIR" ] && { printf 'quit\n' > "$PRIV_DIR/req"; sleep 0.3; rm -rf "$PRIV_DIR"; PRIV_DIR=""; }
+  [ -n "$PRIV_KEEP" ] && kill "$PRIV_KEEP" 2>/dev/null
+  return 0
+}
+trap priv_stop EXIT
+
 # ------------------------------------------------------------------ arguments
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -120,10 +192,10 @@ case " ${ID:-} ${ID_LIKE:-} " in
 esac
 command -v apt-get >/dev/null || die "apt-get not found"
 if [ -t 0 ] || sudo -n true 2>/dev/null; then
-  SUDO=sudo
+  SUDO=priv_sudo
 elif command -v pkexec >/dev/null 2>&1; then
-  SUDO=pkexec
-  note "system packages will request authorization through the desktop"
+  SUDO=priv_pkexec
+  note "system packages will request authorization through the desktop (once)"
 else
   SUDO=""
   note "no interactive terminal, passwordless sudo, or pkexec: missing system packages must be installed by hand"
@@ -604,6 +676,7 @@ if [ "$RUN_AT_END" = 1 ]; then
   [ -x "$runner" ] ||
     die "setup is done, but run_hymnro.sh is not next to this script - it is the file that plays the game (the installer only writes $CONF); copy it here and run it, or re-run with --no-run"
   say "setup complete - starting run_hymnro.sh"
+  priv_stop
   exec "$runner"
 fi
 say "setup complete; run $(dirname "$(realpath "$0")")/run_hymnro.sh when you want to play"

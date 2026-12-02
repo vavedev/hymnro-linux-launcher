@@ -41,6 +41,19 @@
 # tree is kept vanilla (no gamemode, no mangohud, no overlay, no LD_PRELOAD).
 set -uo pipefail
 
+# The AppImage prepends its bundled libs (libcrypto etc.) to LD_LIBRARY_PATH; host tools such as
+# curl then fail against the system libssl. Drop those entries for everything these scripts spawn.
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  _ld=""
+  IFS=: read -ra _ld_parts <<< "$LD_LIBRARY_PATH"
+  for _p in "${_ld_parts[@]}"; do
+    case "$_p" in */usr/lib/hymnro/_internal*|"${APPDIR:-/nonexistent}"/*) continue ;; esac
+    _ld="${_ld:+$_ld:}$_p"
+  done
+  if [ -n "$_ld" ]; then export LD_LIBRARY_PATH="$_ld"; else unset LD_LIBRARY_PATH; fi
+  unset _ld _ld_parts _p
+fi
+
 CONF=${HYMNRO_CONF:-$HOME/.config/hymnro/linux.env}
 [ -r "$CONF" ] || { echo "no config at $CONF - run installer_hymnro_debian.sh first" >&2; exit 1; }
 . "$CONF" || { echo "cannot read $CONF as a shell file (quoting error?)" >&2; exit 1; }
