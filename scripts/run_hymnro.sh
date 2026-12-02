@@ -889,8 +889,12 @@ wine)
   ;;
 
 ui)
-  if [ "$RELAY" = 0 ]; then start_patcher "$CLIENT_RUNNER" "$CLIENT_PFX"; else start_patcher "$LAUNCHER_RUNNER" "$LAUNCHER_PFX"; fi
-  wait
+  if [ "$RELAY" = 0 ]; then ui_runner=$CLIENT_RUNNER ui_pfx=$CLIENT_PFX; else ui_runner=$LAUNCHER_RUNNER ui_pfx=$LAUNCHER_PFX; fi
+  start_patcher "$ui_runner" "$ui_pfx"
+  wait "$PATCHER_PID"
+  # closing the patcher must leave nothing behind: stray WebView2/wine processes would make the
+  # launcher report "patcher is already running"
+  kill_pfx "$ui_runner" "$ui_pfx"
   ;;
 
 patch)
@@ -942,6 +946,7 @@ play)
     wait
     exit
   fi
+  logmark=$(wc -l < "$GAME/HymnPatch.log" 2>/dev/null || echo 0)
   start_patcher "$LAUNCHER_RUNNER" "$LAUNCHER_PFX"
   echo "log in, pick the account, press Run."
   echo "waiting up to 15 min for the patcher to spawn HymnRO.exe"
@@ -956,6 +961,13 @@ play)
       break 2
     done
     if ! kill -0 "$PATCHER_PID" 2>/dev/null; then
+      # only an update that actually applied files justifies a restart; a patcher the player
+      # closed (nothing pending) ends the session
+      if ! tail -n +"$((logmark + 1))" "$GAME/HymnPatch.log" 2>/dev/null | grep -qE '[1-9][0-9]* pending'; then
+        echo "patcher closed - nothing was updated, not restarting it."
+        kill_pfx "$LAUNCHER_RUNNER" "$LAUNCHER_PFX"
+        exit 0
+      fi
       if [ $restarts -ge 2 ]; then
         echo "the patcher exited again after $restarts restarts; giving up. Patcher log tail:"
         tail -8 "$LOGS/patcher.log"
@@ -964,6 +976,7 @@ play)
       restarts=$((restarts + 1))
       echo "patcher exited (that is what it does when an update completes) - restarting it ($restarts/2) ..."
       sleep 2
+      logmark=$(wc -l < "$GAME/HymnPatch.log" 2>/dev/null || echo 0)
       start_patcher "$LAUNCHER_RUNNER" "$LAUNCHER_PFX"
     fi
     sleep 1
