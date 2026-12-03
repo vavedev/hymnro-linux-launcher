@@ -1,0 +1,77 @@
+name: Native packages and draft release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.family }} package
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - family: debian
+            image: debian:trixie
+          - family: arch
+            image: archlinux:base-devel
+          - family: rpm
+            image: fedora:43
+    env:
+      QT_QPA_PLATFORM: offscreen
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Install Debian build dependencies
+        if: matrix.family == 'debian'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git python3 python3-pyqt6 dpkg-dev
+      - name: Install Arch build dependencies
+        if: matrix.family == 'arch'
+        run: pacman -Syu --noconfirm --needed ca-certificates git python python-pyqt6 libarchive zstd fakeroot
+      - name: Install Fedora build dependencies
+        if: matrix.family == 'rpm'
+        run: dnf install -y ca-certificates git python3 python3-pyqt6 rpm-build bsdtar
+      - uses: actions/checkout@v4
+      - name: Verify tag matches application version
+        run: |
+          python3 -c 'import os, re, runpy; tag = os.environ["TAG"]; version = runpy.run_path("src/hymnro_version.py")["VERSION"]; assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and tag == "v" + version, f"Tag {tag!r} does not match version {version!r}"'
+      - name: Run tests
+        run: python3 -m unittest discover -s tests
+      - name: Build package
+        run: python3 "packaging/${{ matrix.family }}/build.py"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.family }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Create draft release
+        run: |
+          notes="release-notes/${TAG#v}.md"
+          if [ -f "$notes" ]; then
+            gh release create "$TAG" packages/*/* --draft --verify-tag \
+              --title "HymnRO Linux Launcher ${TAG#v}" --generate-notes --notes-file "$notes"
+          else
+            gh release create "$TAG" packages/*/* --draft --verify-tag \
+              --title "HymnRO Linux Launcher ${TAG#v}" --generate-notes
+          fi
