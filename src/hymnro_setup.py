@@ -339,8 +339,6 @@ class Setup:
             ok("host packages installed")
         if distro.family == "fedora" and "nvidia" in vendors and not is_installed("xorg-x11-drv-nvidia-libs.i686"):
             note("NVIDIA detected: install the 32-bit driver libraries from RPM Fusion (xorg-x11-drv-nvidia-libs.i686)")
-        if distro.family == "suse" and "nvidia" in vendors and not is_installed("nvidia-compute-G06-32bit"):
-            note("NVIDIA detected: install nvidia-compute-G06-32bit from NVIDIA's openSUSE repository")
         if Path("/dev/ntsync").exists():
             ok("/dev/ntsync present")
         else:

@@ -22,12 +22,16 @@ class DetectionTests(unittest.TestCase):
             'ID=cachyos\nID_LIKE=arch': "arch",
             'ID=fedora': "fedora",
             'ID=nobara\nID_LIKE="rhel centos fedora"': "fedora",
-            'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"': "suse",
-            'ID=opensuse-leap\nID_LIKE="suse opensuse"': "suse",
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(family(text), expected)
+
+    def test_other_distributions_are_not_enabled_by_id_like(self):
+        for text in ('ID=linuxmint\nID_LIKE="ubuntu debian"', 'ID=manjaro\nID_LIKE=arch',
+                     'ID=rhel\nID_LIKE=fedora', 'ID=opensuse-tumbleweed\nID_LIKE="suse opensuse"'):
+            with self.subTest(text=text):
+                self.assertIsNone(family(text))
 
     def test_unknown_distro_is_reported_clearly(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -51,7 +55,6 @@ class PackageTests(unittest.TestCase):
             "debian": ["apt-get", "install", "-y"],
             "arch": ["pacman", "-S", "--needed", "--noconfirm"],
             "fedora": ["dnf", "install", "-y"],
-            "suse": ["zypper", "--non-interactive", "install"],
         }
         for key, prefix in expected.items():
             with self.subTest(key=key):

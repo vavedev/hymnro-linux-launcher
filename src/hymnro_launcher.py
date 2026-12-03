@@ -7,14 +7,17 @@ import shlex
 import signal
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QSize, QTimer, Qt
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, QTimer, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -31,17 +34,66 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from hymnro_version import VERSION
+from hymnro_distro import gpu_vendors
+from hymnro_session import ConfigError, parse_config
+from hymnro_setup import find_game_near, looks_installed
 
 FROZEN = hasattr(sys, "_MEIPASS")
 ROOT = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parent.parent
 CONF = Path(os.environ.get("HYMNRO_CONF", Path.home() / ".config/hymnro/linux.env"))
-VERSION = "1.1.0"
 
 
 def backend_command(name, args):
     """argv that runs a Python backend through this program, frozen or from source."""
     base = [sys.executable] if FROZEN else [sys.executable, str(Path(__file__).resolve())]
     return [*base, "--backend", name, *args]
+
+
+def write_preference(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=f".{path.name}-", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(value)
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+class ToggleSwitch(QCheckBox):
+    def sizeHint(self):
+        return QSize(52 + self.fontMetrics().horizontalAdvance(self.text()), 28)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        x = self.width() - 40 if rtl else 0
+        track = QRectF(x, (self.height() - 22) / 2, 40, 22)
+        enabled = self.isEnabled()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#315d7b" if self.isChecked() else "#526575") if enabled else QColor("#3b4855"))
+        painter.drawRoundedRect(track, 11, 11)
+        knob_right = self.isChecked() != rtl
+        knob_x = track.right() - 19 if knob_right else track.left() + 3
+        painter.setBrush(QColor("#ffffff" if enabled else "#8795a1"))
+        painter.drawEllipse(QRectF(knob_x, track.top() + 3, 16, 16))
+        painter.setPen(QColor("#e7edf3" if enabled else "#8795a1"))
+        text_rect = self.rect().adjusted(0 if rtl else 52, 0, -52 if rtl else 0, 0)
+        alignment = Qt.AlignmentFlag.AlignVCenter | (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft)
+        painter.drawText(text_rect, alignment, self.text())
+        if self.hasFocus():
+            pen = QPen(QColor("#b7c1cc"))
+            pen.setStyle(Qt.PenStyle.DotLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect().adjusted(0, 1, -1, -2)), 3, 3)
 
 
 class ProcessRunner:
@@ -105,12 +157,15 @@ class ProcessRunner:
         self.on_changed()
         self.on_finished(code)
 
-    def process_error(self, _error):
+    def process_error(self, error):
         if self.process:
-            self.status.setText(f"Could not start process: {self.process.errorString()}")
+            message = f"Process error: {self.process.errorString()}"
+            self.log.appendPlainText(message)
+            self.status.setText(message)
+        if error == QProcess.ProcessError.FailedToStart:
             self.process_group_id = None
-        self.on_changed()
-        self.on_finished(-1)
+            self.on_changed()
+            self.on_finished(-1)
 
     def is_running(self):
         return self.process is not None and self.process.state() != QProcess.ProcessState.NotRunning
@@ -146,11 +201,12 @@ class ProcessRunner:
             else:
                 self.process.terminate()
             self.status.setText("Stopping...")
-            QTimer.singleShot(3000, self.kill_if_running)
+            process = self.process
+            QTimer.singleShot(3000, lambda: self.kill_if_running(process))
         self.on_changed()
 
-    def kill_if_running(self):
-        if self.process and self.process.state() != QProcess.ProcessState.NotRunning:
+    def kill_if_running(self, process):
+        if self.process is process and process.state() != QProcess.ProcessState.NotRunning:
             if self.process_group_id:
                 try:
                     os.killpg(self.process_group_id, signal.SIGKILL)
@@ -188,7 +244,9 @@ class HymnROLauncher(QMainWindow):
         self.log.setReadOnly(True)
         self.log.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.log.setMaximumBlockCount(10000)
-        self.expected_gpu_description = "Checking…"
+        self.saved_nvidia = self.load_gpu_preference()
+        self.nvidia_available = "nvidia" in gpu_vendors()
+        self.expected_gpu_description = self.unchecked_gpu_description()
         self.process_runner = ProcessRunner(
             self.log,
             self.status,
@@ -197,7 +255,6 @@ class HymnROLauncher(QMainWindow):
             self.handle_process_output,
         )
         self.command_controls = []
-        self.stop_buttons = []
         self.input_controls = []
         self.requirement_check_pending = False
         self.install_check_pending = False
@@ -211,6 +268,7 @@ class HymnROLauncher(QMainWindow):
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.prompt_dialog = None
+        self.selected_game_directory = self.load_selected_game_directory()
 
         self.tabs = QTabWidget()
         self.launcher_tab_index = self.tabs.addTab(self.build_launch_tab(), "Launcher")
@@ -225,7 +283,6 @@ class HymnROLauncher(QMainWindow):
         self.process_timer = QTimer(self)
         self.process_timer.timeout.connect(self.update_action_states)
         self.process_timer.start(1000)
-        QTimer.singleShot(100, self.check_on_startup)
 
     def apply_theme(self):
         self.setStyleSheet("""
@@ -326,7 +383,6 @@ class HymnROLauncher(QMainWindow):
                 background: #4b8db5;
                 border-radius: 3px;
             }
-            QCheckBox { spacing: 8px; }
         """)
 
     def build_launch_tab(self):
@@ -344,32 +400,29 @@ class HymnROLauncher(QMainWindow):
         actions_layout.setContentsMargins(10, 10, 10, 10)
         actions_layout.setSpacing(8)
 
-        self.nvidia = QCheckBox("Use NVIDIA GPU offload")
+        self.nvidia = ToggleSwitch("Use NVIDIA GPU offload")
         self.nvidia.setToolTip(
             "When enabled, use NVIDIA PRIME offload. When unchecked, prefer the "
             "integrated GPU if one is detected."
         )
+        self.nvidia.setChecked(self.saved_nvidia)
         self.nvidia.toggled.connect(self.gpu_selection_changed)
 
         actions_title = QLabel("Quick actions")
         actions_title.setStyleSheet("font-weight: 700;")
         actions_layout.addWidget(actions_title)
 
-        play = QPushButton("Play HymnRO")
-        play.setMinimumHeight(42)
-        play.setObjectName("primaryAction")
-        play.clicked.connect(self.play)
-        actions_layout.addWidget(play)
-        self.command_controls.append(play)
+        self.play_button = QPushButton("Play HymnRO")
+        self.play_button.setMinimumHeight(42)
+        self.play_button.setObjectName("primaryAction")
+        self.play_button.clicked.connect(self.play_or_stop)
+        actions_layout.addWidget(self.play_button)
 
-        action_buttons = QHBoxLayout()
-        for title, callback in (("Patch Only", self.patch), ("Game Setup", self.setup)):
-            button = QPushButton(title)
-            button.setMinimumHeight(36)
-            button.clicked.connect(callback)
-            action_buttons.addWidget(button)
-            self.command_controls.append(button)
-        actions_layout.addLayout(action_buttons)
+        setup = QPushButton("Game Setup")
+        setup.setMinimumHeight(36)
+        setup.clicked.connect(self.setup)
+        actions_layout.addWidget(setup)
+        self.command_controls.append(setup)
 
         install = QPushButton("Install HymnRO Runners")
         install.setToolTip("Install or repair HymnRO runners and Linux runtime components.")
@@ -391,12 +444,6 @@ class HymnROLauncher(QMainWindow):
         )
         self.install_progress.setVisible(False)
         actions_layout.addWidget(self.install_progress)
-
-        stop = QPushButton("Stop Command")
-        stop.clicked.connect(self.stop)
-        stop.setMinimumHeight(30)
-        actions_layout.addWidget(stop)
-        self.stop_buttons.append(stop)
 
         actions_layout.addStretch()
         columns.addWidget(actions_panel, 1)
@@ -452,8 +499,12 @@ class HymnROLauncher(QMainWindow):
         self.config_summary.setMinimumHeight(78)
         self.config_summary.setMaximumHeight(86)
         requirements_layout.addWidget(self.config_summary)
+        self.choose_game_button = QPushButton("Choose Game Folder")
+        self.choose_game_button.clicked.connect(self.choose_game_directory)
+        requirements_layout.addWidget(self.choose_game_button)
+        self.command_controls.append(self.choose_game_button)
         requirements_layout.addWidget(self.nvidia)
-        self.nvidia.setVisible(False)
+        self.nvidia.setVisible(self.nvidia_available or self.saved_nvidia)
         self.command_controls.append(self.nvidia)
         requirements_layout.addStretch()
         columns.addWidget(requirements_panel, 1)
@@ -524,16 +575,22 @@ class HymnROLauncher(QMainWindow):
         credits_title = QLabel("Credits")
         credits_title.setObjectName("aboutSectionTitle")
         credits_layout.addWidget(credits_title)
-        version = QLabel(f"Version {VERSION}")
+        version = QLabel(
+            f'Version <a style="color:#7dc8ff;" '
+            f'href="https://github.com/vavedev/hymnro-linux-launcher/releases">{VERSION}</a>'
+            '<br><a style="color:#7dc8ff;" href="https://github.com/vavedev/hymnro-linux-launcher">Source repository</a>'
+        )
         version.setObjectName("description")
+        version.setOpenExternalLinks(True)
+        version.setTextFormat(Qt.TextFormat.RichText)
         credits_layout.addWidget(version)
         credits = QLabel(
-            "<b>Initial Linux scripts</b><br>"
-            '<a style="color:#7dc8ff;" href="https://github.com/ETomberg391">Dundell2</a>'
-            "<p>Original installation and run scripts.</p>"
-            "<b>Launcher and continued development</b><br>"
+            "<b>Launcher and Python implementation</b><br>"
             '<a style="color:#7dc8ff;" href="https://github.com/vavedev">vavedev</a>'
-            "<p>Launcher, maintenance, and subsequent updates.</p>"
+            "<br>Created and maintains the launcher.<br><br>"
+            "<b>Original shell scripts</b><br>"
+            '<a style="color:#7dc8ff;" href="https://github.com/ETomberg391">Dundell2</a>'
+            "<br>Baseline for parts of the project."
         )
         credits.setOpenExternalLinks(True)
         credits.setTextFormat(Qt.TextFormat.RichText)
@@ -548,21 +605,18 @@ class HymnROLauncher(QMainWindow):
     def config_value(self, key):
         if not CONF.exists():
             return ""
-        for raw in CONF.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw.strip()
-            if line.startswith(key + "="):
-                value = line.split("=", 1)[1].strip()
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-                    value = value[1:-1]
-                return value
-        return ""
+        return parse_config(CONF.read_text(encoding="utf-8", errors="replace")).get(key, "")
 
     def refresh_status(self):
         if not hasattr(self, "config_summary"):
             return
         detected_game = self.detect_game_directory()
+        self.detected_game_directory = detected_game
+        self.choose_game_button.setVisible(detected_game is None)
         configured_game = self.config_value("HYMNRO_GAME")
-        game_path = str(detected_game or configured_game or "(not detected)")
+        game_path = str(detected_game) if detected_game else "(not detected)"
+        if not detected_game and configured_game:
+            game_path = f"{configured_game} (not found)"
         client_runner = self.config_value("HYMNRO_CLIENT_RUNNER")
         launcher_runner = self.config_value("HYMNRO_LAUNCHER_RUNNER")
         umu = self.config_value("HYMNRO_UMU") or "umu-run"
@@ -589,9 +643,78 @@ class HymnROLauncher(QMainWindow):
 
     @staticmethod
     def is_game_directory(path):
-        return (path / "HymnRO.exe").is_file() and (path / "HymnRO Patcher.exe").is_file()
+        return looks_installed(path)
+
+    @staticmethod
+    def game_directory_file():
+        return CONF.with_name(CONF.name + ".game-directory")
+
+    @staticmethod
+    def gpu_preference_file():
+        return CONF.with_name(CONF.name + ".gpu")
+
+    def load_gpu_preference(self):
+        path = self.gpu_preference_file()
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return False
+        except (OSError, UnicodeError) as error:
+            QMessageBox.warning(self, "GPU preference", f"Could not read the saved GPU preference: {error}")
+            return False
+        if value not in ("auto", "nvidia"):
+            QMessageBox.warning(self, "GPU preference", f"The saved GPU preference in {path} is invalid.")
+            return False
+        return value == "nvidia"
+
+    def unchecked_gpu_description(self):
+        return "NVIDIA PRIME offload (not checked)" if self.saved_nvidia else "Automatic selection (not checked)"
+
+    def load_selected_game_directory(self):
+        path = self.game_directory_file()
+        try:
+            value = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeError) as error:
+            QMessageBox.warning(self, "Game folder", f"Could not read the saved game folder: {error}")
+            return None
+        if not value or not Path(value).is_absolute():
+            QMessageBox.warning(self, "Game folder", f"The saved game folder in {path} is invalid.")
+            return None
+        return Path(value)
+
+    def choose_game_directory(self):
+        while True:
+            selected = QFileDialog.getExistingDirectory(self, "Select the HymnRO game folder")
+            if not selected:
+                return False
+            try:
+                directory = Path(selected).resolve()
+            except OSError as error:
+                QMessageBox.warning(self, "Game folder", f"Could not access the selected folder: {error}")
+                continue
+            if not self.is_game_directory(directory):
+                QMessageBox.warning(
+                    self, "HymnRO folder not found",
+                    "Select a folder containing both HymnRO.exe and HymnRO Patcher.exe.",
+                )
+                continue
+            path = self.game_directory_file()
+            try:
+                write_preference(path, str(directory))
+            except OSError as error:
+                QMessageBox.critical(self, "Game folder", f"Could not save the game folder: {error}")
+                return False
+            self.selected_game_directory = directory
+            self.refresh_status()
+            if self.isVisible():
+                self.check_when_ready()
+            return True
 
     def detect_game_directory(self):
+        if self.selected_game_directory and self.is_game_directory(self.selected_game_directory):
+            return self.selected_game_directory
         appimage_path = os.environ.get("APPIMAGE")
         if appimage_path:
             appimage_dir = Path(appimage_path).resolve().parent
@@ -614,7 +737,6 @@ class HymnROLauncher(QMainWindow):
         )
 
         seen = set()
-        skipped = {".", "prefixes", "runtimes", "downloads", "logs"}
         for candidate in candidates:
             try:
                 candidate = candidate.expanduser().resolve()
@@ -623,17 +745,9 @@ class HymnROLauncher(QMainWindow):
             if candidate in seen:
                 continue
             seen.add(candidate)
-            if self.is_game_directory(candidate):
-                return candidate
-            try:
-                children = sorted(candidate.iterdir())
-            except OSError:
-                continue
-            for child in children:
-                if child.name.startswith(".") or child.name.casefold() in skipped or not child.is_dir():
-                    continue
-                if self.is_game_directory(child):
-                    return child.resolve()
+            found = find_game_near(candidate)
+            if found:
+                return found.resolve()
         return None
 
     @staticmethod
@@ -663,12 +777,17 @@ class HymnROLauncher(QMainWindow):
         if not hasattr(self, "command_controls"):
             return
         command_running = self.process_runner.is_running()
+        game_dir = getattr(self, "detected_game_directory", None)
+        if not command_running and game_dir and not self.is_game_directory(game_dir):
+            self.refresh_status()
+            return
         active_processes = self.active_hymnro_processes()
         blocked = command_running or bool(active_processes)
         for control in self.command_controls:
             control.setEnabled(not blocked)
-        for button in self.stop_buttons:
-            button.setEnabled(command_running)
+        stopping = command_running and self.process_runner.stopping
+        self.play_button.setText("Stopping…" if stopping else "Stop" if command_running else "Play HymnRO")
+        self.play_button.setEnabled(not stopping and (command_running or not active_processes))
         if active_processes and not command_running:
             names = " and ".join(sorted(set(active_processes)))
             self.status.setText(f"HymnRO {names} is already running; close it to enable actions.")
@@ -685,14 +804,24 @@ class HymnROLauncher(QMainWindow):
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.command_activity_buffer = ""
+        game_dir = self.detect_game_directory()
+        if not game_dir:
+            self.refresh_status()
+            self.status.setText("HymnRO game folder not found; choose a game folder.")
+            return False
+        args = ["--game-dir", str(game_dir), *args]
         self.process_runner.start(backend_command("play", args), isolate=True)
+        return True
 
     def install(self):
         self.tabs.setCurrentIndex(self.launcher_tab_index)
         args = ["--no-run"]  # the GUI runs its own check afterwards
         game_dir = self.detect_game_directory()
-        if game_dir:
-            args += ["--dir", str(game_dir)]
+        if not game_dir:
+            self.refresh_status()
+            self.status.setText("HymnRO game folder not found; choose a game folder.")
+            return
+        args += ["--dir", str(game_dir)]
         self.prompt_buffer = ""
         self.last_prompt = ""
         self.command_activity_buffer = ""
@@ -717,8 +846,12 @@ class HymnROLauncher(QMainWindow):
         args = self.nvidia_args()
         self.run_script(args)
 
-    def patch(self):
-        self.run_script(["--patch", *self.nvidia_args()])
+    def play_or_stop(self):
+        if self.process_runner.is_running():
+            if not self.process_runner.stopping:
+                self.stop()
+        else:
+            self.play()
 
     def setup(self):
         self.run_script(["--setup", *self.nvidia_args()])
@@ -730,14 +863,39 @@ class HymnROLauncher(QMainWindow):
         self.reset_requirement_status()
         self.expected_gpu_description = "Checking…"
         self.refresh_status()
-        self.run_script(["--check", *self.nvidia_args()])
+        if not self.run_script(["--check", *self.nvidia_args()]):
+            self.requirement_check_pending = False
+            self.check_button.setText("Check")
+            self.expected_gpu_description = "Unavailable (game folder not found)"
+            self.refresh_status()
+            for state in self.requirement_labels.values():
+                state.setText("Game folder not found")
+                state.setStyleSheet("color: #f08a8a;")
+                state.setToolTip("Choose a folder containing HymnRO.exe and HymnRO Patcher.exe.")
+            return
         if self.process_runner.is_running():
             self.status.setText("Checking requirements…")
 
     def gpu_selection_changed(self):
-        self.check()
+        selected = self.nvidia.isChecked()
+        try:
+            write_preference(self.gpu_preference_file(), "nvidia" if selected else "auto")
+        except OSError as error:
+            blocker = QSignalBlocker(self.nvidia)
+            self.nvidia.setChecked(self.saved_nvidia)
+            del blocker
+            QMessageBox.critical(self, "GPU preference", f"Could not save the GPU preference: {error}")
+            return
+        self.saved_nvidia = selected
+        self.expected_gpu_description = self.unchecked_gpu_description()
+        for state in self.requirement_labels.values():
+            state.setText("Not checked")
+            state.setStyleSheet("")
+            state.setToolTip("Run Check to inspect this requirement.")
+        self.refresh_status()
+        self.status.setText("GPU preference saved; run Check to refresh requirements.")
 
-    def check_on_startup(self):
+    def check_when_ready(self):
         if not self.detect_game_directory():
             self.expected_gpu_description = "Unavailable (game folder not found)"
             self.refresh_status()
@@ -868,10 +1026,12 @@ class HymnROLauncher(QMainWindow):
             self.refresh_status()
             return
         if line.startswith("graphics nvidia:"):
-            self.nvidia.setVisible(bool(line.partition(":")[2].strip()))
+            self.nvidia_available = bool(line.partition(":")[2].strip())
+            self.nvidia.setVisible(self.nvidia_available or self.nvidia.isChecked())
             return
         if line.startswith("vulkan ") and "device:" in line:
-            self.nvidia.setVisible("nvidia" in line.casefold())
+            self.nvidia_available = self.nvidia_available or "nvidia" in line.casefold()
+            self.nvidia.setVisible(self.nvidia_available or self.nvidia.isChecked())
 
         if line.startswith("runner "):
             expected = {
@@ -1160,7 +1320,7 @@ class HymnROLauncher(QMainWindow):
                 else "Requirements need attention"
             )
         if check_after_install and exit_code == 0:
-            QTimer.singleShot(100, self.check_on_startup)
+            QTimer.singleShot(100, self.check_when_ready)
 
     def update_requirement_status(self, report, exit_code):
         lines = [
@@ -1209,16 +1369,13 @@ class HymnROLauncher(QMainWindow):
         prefix_details.extend(prefix_lines or ["No prefix results were reported."])
         self.set_requirement_status("prefixes", prefixes_ok, "\n".join(prefix_details))
 
-        configured_game_dir = self.config_value("HYMNRO_GAME")
-        game_dir = Path(configured_game_dir) if configured_game_dir else None
+        game_dir = self.detect_game_directory()
         if not game_dir or not game_dir.is_dir():
             game_line = next(
                 (line for line in lines if line.startswith("game ") and len(line.split(None, 1)) == 2),
                 None,
             )
             game_dir = Path(game_line.split(None, 1)[1]) if game_line else None
-        if not game_dir or not game_dir.is_dir():
-            game_dir = self.detect_game_directory()
         missing_game_files = (
             [
                 name for name in ("HymnRO.exe", "HymnRO Patcher.exe")
@@ -1312,15 +1469,12 @@ def main():
         sys.exit(f"unknown backend {sys.argv[2]!r}")
     app = QApplication(sys.argv)
     app.setApplicationName("HymnRO Linux Launcher")
-    window = HymnROLauncher()
-    if not window.detect_game_directory():
-        QMessageBox.critical(
-            None,
-            "HymnRO folder not found",
-            "The launcher needs a folder containing both HymnRO.exe and "
-            "HymnRO Patcher.exe. Configure HYMNRO_GAME or select a location "
-            "where the game folder can be detected.",
-        )
+    try:
+        window = HymnROLauncher()
+    except (OSError, ConfigError) as error:
+        QMessageBox.critical(None, "Configuration error", str(error))
+        return
+    if not window.detect_game_directory() and not window.choose_game_directory():
         return
     window.show()
     window.center_on_screen()

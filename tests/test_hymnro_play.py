@@ -4,11 +4,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 import hymnro_session as session_mod
+import hymnro_play as play_mod
 from hymnro_probe import count_colours, pick_measurer
 from hymnro_session import Session, compat_flags, log_pixels, parse_config, parse_integrated_gpu
 
@@ -24,6 +25,30 @@ class ConfigTests(unittest.TestCase):
     def test_unbalanced_quote_is_reported(self):
         with self.assertRaises(session_mod.ConfigError):
             parse_config("A='open\n")
+
+    def test_game_directory_override_supersedes_stale_config(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            game = root / "New $HOME's game"
+            game.mkdir()
+            config = root / "linux.env"
+            config.write_text(
+                "HYMNRO_GAME=/missing\nHYMNRO_CLIENT_RUNNER=/client\nHYMNRO_LAUNCHER_RUNNER=/launcher\n"
+                "HYMNRO_CLIENT_PFX=/client-prefix\nHYMNRO_LAUNCHER_PFX=/launcher-prefix\n"
+            )
+            args = play_mod.build_parser().parse_args(["--game-dir", str(game), "--check"])
+            with patch.object(session_mod.Session, "find_umu"):
+                session = play_mod.load_session(args, {"HYMNRO_CONF": str(config)})
+            self.assertEqual(session.game, game)
+            self.assertEqual(session.env["HYMNRO_GAME"], str(game))
+
+    def test_play_still_stops_when_preflight_fails(self):
+        session = Mock()
+        launcher = play_mod.Launcher(session)
+        with patch.object(play_mod, "check", return_value=1) as check:
+            self.assertEqual(launcher.play(), 1)
+        check.assert_called_once_with(session)
+        session.ensure_client_dpi_compat.assert_not_called()
 
 
 class ParserTests(unittest.TestCase):

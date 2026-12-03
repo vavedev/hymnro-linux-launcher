@@ -38,6 +38,7 @@ def build_parser():
     mode.add_argument("--render-test", metavar="DIR", help="does the patcher's WebView2 page paint under this build?")
     mode.add_argument("--wine", nargs=argparse.REMAINDER, metavar="CMD", help="run a wine command in the launcher prefix")
     parser.add_argument("--single", action="store_true", help="one prefix for patcher and client (no token relay)")
+    parser.add_argument("--game-dir", help="use this game folder instead of the configured path")
     parser.add_argument("--devtools", action="store_true", help="ask WebView2 for a CDP port on 127.0.0.1:9222")
     parser.add_argument("--nvidia", action="store_true", help="use NVIDIA PRIME offload for the client")
     return parser
@@ -274,11 +275,14 @@ def load_session(args, environ=None):
     conf = Path(environ.get("HYMNRO_CONF") or Path.home() / ".config/hymnro/linux.env")
     if not os.access(conf, os.R_OK):
         raise ConfigError(f"no config at {conf} - run Install HymnRO Runners in the launcher first")
-    session = Session(parse_config(conf.read_text(errors="replace")), environ)
+    config = parse_config(conf.read_text(errors="replace"))
+    if args.game_dir:
+        config["HYMNRO_GAME"] = args.game_dir
+    session = Session(config, environ)
     if not session.game.is_dir():
         raise ConfigError(
             f"HYMNRO_GAME={session.game} (from {conf}) does not exist. The client folder moved or was renamed:\n"
-            "  re-run Install HymnRO Runners from the launcher (or edit the config)")
+            "  choose the game folder in the launcher (or edit the config)")
     session.relay = session.relay and not args.single
     if args.devtools:
         port = session.env.get("HYMNRO_DEVTOOLS_PORT", "9222")

@@ -8,12 +8,16 @@ The launcher does not include or download the game.
 
 - Linux on x86-64 with a working 32-bit Vulkan driver. The installer detects the distribution:
 
-  | Distribution | Package manager | Status |
-  | --- | --- | --- |
-  | Debian, Ubuntu and derivatives | `apt` | Tested |
-  | Arch and derivatives | `pacman` | Supported, untested |
-  | Fedora | `dnf` | Supported, untested |
-  | openSUSE | `zypper` | Supported, untested |
+  | Distribution | Package manager |
+  | --- | --- |
+  | Debian, Ubuntu, Pop!_OS | `apt` |
+  | Arch Linux, CachyOS | `pacman` |
+  | Fedora, Nobara | `dnf` |
+
+  Only these distributions are detected. The packages require Python 3.12 or newer and PyQt6
+  6.6 or newer from the distribution. Debian-based setup also requires the `libasound2t64` and
+  `libgnutls30t64` i386 packages; older releases without these dependencies are not supported.
+  Arch-based systems need the multilib repository enabled.
 
 - An existing HymnRO folder containing `HymnRO.exe` and `HymnRO Patcher.exe`.
 - An X11 session or XWayland. Native Wayland operation has not been verified.
@@ -25,33 +29,48 @@ umu-launcher, Proton builds and the WebView2 runtime as needed.
 
 ## Getting started
 
-1. Put the AppImage beside the HymnRO game files, or run it where the game folder can be detected.
-2. Make the AppImage executable and start it:
+1. Download the package for your distribution from the
+   [GitHub releases](https://github.com/vavedev/hymnro-linux-launcher/releases) and install it:
 
-   ```bash
-   chmod +x HymnRO-Linux-x86_64.AppImage
-   ./HymnRO-Linux-x86_64.AppImage
+   Debian, Ubuntu, Pop!_OS:
+   ```sh
+   sudo apt install ./hymnro-linux-launcher_1.1.1_amd64.deb
    ```
 
-3. Select **Install HymnRO Runners** and follow the prompts. The game files must already exist.
+   Arch Linux, CachyOS:
+   ```sh
+   sudo pacman -U ./hymnro-linux-launcher-1.1.1-1-x86_64.pkg.tar.zst
+   ```
+
+   Fedora, Nobara:
+   ```sh
+   sudo dnf install ./hymnro-linux-launcher-1.1.1-1.x86_64.rpm
+   ```
+
+2. Start **HymnRO Linux Launcher** from the applications menu, or run `hymnro-linux-launcher`.
+   If the game is not detected, select the existing game folder when prompted.
+3. Select **Install HymnRO Runners** and follow the prompts.
 4. Use **Check** to verify the requirements, then select **Play HymnRO**.
 5. Log in and start the game from the official HymnRO Patcher.
 
-The launcher detects the game folder from its saved configuration, the AppImage location, or the
-current folder and their immediate subfolders. If the game is moved, run the installer again to
-update the configured path.
+The launcher detects the game folder from its saved configuration, the current folder, or their
+immediate subfolders. If it cannot find the game, select its location when prompted, or use
+**Choose Game Folder** if the game is moved while the launcher is open. The selection is remembered
+across launches and used for setup, checks and game operations.
 
 ## Launcher controls
 
-- **Play HymnRO** opens the official patcher and starts the client after login.
-- **Patch Only** updates the game without entering it.
+- **Play HymnRO** opens the official patcher and starts the client after login. While a launcher
+  command is running, the button changes to **Stop** and stops that command.
 - **Game Setup** opens the game's own resolution and graphics settings.
 - **Install HymnRO Runners** installs or repairs the compatibility environment.
 - **Check** verifies the installed components and graphics requirements.
 
 
 When an NVIDIA GPU is detected, the launcher offers NVIDIA offload for the game client. Otherwise it
-prefers an integrated Vulkan GPU when one is detected.
+prefers an integrated Vulkan GPU when one is detected. The switch is remembered across launches;
+changing it does not run a check. Use **Check** to refresh the displayed requirements. Play still
+checks the environment before launching.
 
 ## Display and troubleshooting
 
@@ -72,26 +91,64 @@ blank, check the launcher logs and use the WebView2 render probe or profile rese
 
 The installer stores its configuration in `~/.config/hymnro/linux.env`; runners, prefixes and
 logs default to `~/.local/share/hymnro`. Installing or repairing the runners does not download the
-game itself.
+game itself. A manually selected game folder is stored alongside the configuration in
+`linux.env.game-directory`, and the GPU preference in `linux.env.gpu`.
 
 ## Building from source
 
-The desktop interface requires Python 3 and PyQt6. To build the AppImage:
+The launcher installs game compatibility dependencies separately during setup. To build packages,
+install Python 3 and the tools listed below, then run the corresponding command:
 
-```bash
-sudo apt install python3-venv libxcb-cursor0
-packaging/package_appimage.sh
+```sh
+# Debian: dpkg-deb (dpkg)
+python3 packaging/debian/build.py
+# Arch: bsdtar (libarchive) and zstd
+python3 packaging/arch/build.py
+# Fedora: rpmbuild (rpm-build)
+python3 packaging/rpm/build.py
 ```
 
-The result is `dist/HymnRO-Linux-x86_64.AppImage`. Installation, the preflight check and game
-operations run as Python backends inside the same program
-(`hymnro_launcher.py --backend setup|play`), so no shell scripts are bundled. Run the tests with
-`python3 -m unittest discover -s tests`.
+The packages are written to `dist/`. Each contains the Python application, desktop entry and icon;
+none bundles Python, Qt or game files. They are unsigned. The package formats have been built and
+inspected on Ubuntu, including an isolated pacman install with dependency checks disabled;
+installation and gameplay on Arch, CachyOS, Fedora and Nobara have not yet been verified.
+
+Remove the launcher with `sudo apt remove hymnro-linux-launcher`,
+`sudo pacman -R hymnro-linux-launcher`, or `sudo dnf remove hymnro-linux-launcher`.
+User configuration and game data remain in place.
+
+For development, install the dependencies in `requirements.txt` and run
+`python3 src/hymnro_launcher.py`. Installation, the preflight check and game operations run as
+Python backends in the same program (`hymnro_launcher.py --backend setup|play`). Run the tests
+with `python3 -m unittest discover -s tests`.
+
+## Preparing a release
+
+Set the version in `src/hymnro_version.py`, update the documentation, and optionally add
+`release-notes/<version>.md` with highlights and limitations. Push a matching tag, for example:
+
+```sh
+git tag v1.1.1
+git push origin v1.1.1
+```
+
+GitHub Actions tests and builds each package in a Debian, Arch or Fedora environment, then creates
+a draft GitHub release with the packages and generated notes. Review the notes and test the
+packages before publishing the draft. A tag that does not match the application version fails.
 
 ## Version and credits
 
-Launcher version: **1.1.0**.
+Launcher version: **1.1.1**. Find the source and official downloads in the
+[GitHub repository](https://github.com/vavedev/hymnro-linux-launcher) and its
+[releases](https://github.com/vavedev/hymnro-linux-launcher/releases).
 
-The original Linux installation and run scripts were created by
-[Dundell2](https://github.com/ETomberg391). The launcher and subsequent development are maintained
-by [vavedev](https://github.com/vavedev). See [LICENSE](LICENSE).
+The launcher, its Python implementation, and subsequent development were created by
+[vavedev](https://github.com/vavedev). The original Linux installation and run scripts by
+[Dundell2](https://github.com/ETomberg391) provided a starting point for parts of the project.
+
+## License and distribution
+
+This project is licensed under the [Apache License 2.0](LICENSE), which permits commercial use,
+sale, and redistribution subject to its terms. As a non-binding request, please use the official
+GitHub repository and releases rather than reselling or redistributing the project. This request
+does not limit the rights granted by the license.

@@ -70,26 +70,12 @@ DISTROS = {
                "nvidia": ("xorg-x11-drv-nvidia-libs.i686",)},
         probes=("xorg-x11-utils", "ffmpeg-free", "vulkan-tools"),
     ),
-    "suse": Distro(
-        family="suse",
-        name="openSUSE",
-        manager="zypper",
-        lib32_dirs=("/usr/lib",),
-        base=("curl", "ca-certificates", "tar", "xz", "unzip", "zstd", "libvulkan1"),
-        lib32=("glibc-32bit", "libasound2-32bit", "libgnutls30-32bit", "libgpg-error0-32bit",
-               "libgcrypt20-32bit", "libvulkan1-32bit", "libX11-6-32bit", "Mesa-libGL1-32bit",
-               "libncurses6-32bit"),
-        gpu32={"amd": ("libvulkan_radeon-32bit",), "intel": ("libvulkan_intel-32bit",),
-               "nvidia": ("nvidia-compute-G06-32bit",)},
-        probes=("xwininfo", "xprop", "ffmpeg", "vulkan-tools"),
-    ),
 }
 
 FAMILY_IDS = {
-    "debian": "debian", "ubuntu": "debian", "pop": "debian", "linuxmint": "debian",
-    "arch": "arch", "manjaro": "arch", "endeavouros": "arch", "cachyos": "arch",
-    "fedora": "fedora", "nobara": "fedora", "rhel": "fedora",
-    "opensuse": "suse", "suse": "suse", "sles": "suse",
+    "debian": "debian", "ubuntu": "debian", "pop": "debian",
+    "arch": "arch", "cachyos": "arch",
+    "fedora": "fedora", "nobara": "fedora",
 }
 
 
@@ -105,13 +91,7 @@ def parse_os_release(text):
 
 
 def detect_family(os_release):
-    ids = [os_release.get("ID", "").lower(), *os_release.get("ID_LIKE", "").lower().split()]
-    for ident in ids:
-        if ident in FAMILY_IDS:
-            return FAMILY_IDS[ident]
-        if ident.startswith("opensuse"):
-            return "suse"
-    return None
+    return FAMILY_IDS.get(os_release.get("ID", "").lower())
 
 
 def detect_distro(os_release_path="/etc/os-release"):
@@ -123,7 +103,8 @@ def detect_distro(os_release_path="/etc/os-release"):
     if family is None:
         name = values.get("PRETTY_NAME") or values.get("ID") or "this distribution"
         raise UnsupportedDistro(
-            f"{name} is not supported yet; supported: Debian/Ubuntu, Arch, Fedora and openSUSE"
+            f"{name} is not supported yet; supported: Debian, Ubuntu, Pop!_OS, "
+            "Arch Linux, CachyOS, Fedora and Nobara"
         )
     return DISTROS[family]
 
@@ -180,11 +161,11 @@ def install_command(distro, packages):
         return ["pacman", "-S", "--needed", "--noconfirm", *packages]
     if distro.family == "fedora":
         return ["dnf", "install", "-y", "--setopt=install_weak_deps=False", *packages]
-    return ["zypper", "--non-interactive", "install", "--no-recommends", *packages]
+    raise UnsupportedDistro(f"unsupported package manager family: {distro.family}")
 
 
 def refresh_command(distro):
-    # pacman has no safe refresh-only step (a partial upgrade breaks Arch); dnf and zypper refresh themselves
+    # pacman has no safe refresh-only step (a partial upgrade breaks Arch); dnf refreshes itself
     return ["apt-get", "update", "-qq"] if distro.family == "debian" else None
 
 
@@ -200,7 +181,7 @@ def host_lib32_dir(exists=os.path.isdir):
     for directory in ("/usr/lib/i386-linux-gnu", "/usr/lib32"):
         if exists(directory):
             return directory
-    # Fedora and openSUSE put 32-bit libraries in /usr/lib beside a separate /usr/lib64
+    # Fedora puts 32-bit libraries in /usr/lib beside a separate /usr/lib64
     return "/usr/lib" if exists("/usr/lib64") and exists("/usr/lib") else None
 
 
