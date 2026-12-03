@@ -86,8 +86,12 @@ class PrivilegeTests(unittest.TestCase):
 
 class RunnerTests(unittest.TestCase):
     def test_runner_sources(self):
+        self.assertEqual(s.runner_spec("dwproton-11.0-16-x86_64")[0],
+                         "https://github.com/dawn-winery/dwproton-mirror/releases/download/dwproton-11.0-16/"
+                         "dwproton-11.0-16-x86_64.tar.xz")
+        self.assertTrue(s.runner_spec("dwproton-11.0-16-x86_64")[1])
         self.assertEqual(s.runner_spec("dwproton-11.0-18-x86_64")[0],
-                         "https://git.dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-18/"
+                         "https://github.com/dawn-winery/dwproton-mirror/releases/download/dwproton-11.0-18/"
                          "dwproton-11.0-18-x86_64.tar.xz")
         self.assertIsNone(s.runner_spec("dwproton-11.0-18-x86_64")[1])
         self.assertTrue(s.runner_spec("GE-Proton10-22")[1])

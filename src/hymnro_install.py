@@ -20,7 +20,7 @@ RUNNERS = {
         "df348607ecc12c5a471fcc707fa01b4d7b762b803f410450e05c93b6be7d7408",
     ),
     "dwproton-11.0-16-x86_64": (
-        "https://git.dawn.wine/dawn-winery/dwproton/releases/download/"
+        "https://github.com/dawn-winery/dwproton-mirror/releases/download/"
         "dwproton-11.0-16/dwproton-11.0-16-x86_64.tar.xz",
         "37fdb1c223461bc11b1db64550266c90b75759146fbee6f9e56f5282632c8f37"
         "4dba6e51f624ab8f279eb8426a2c56150ed9f4c7c4977b7741e3ebdd54601ec5",

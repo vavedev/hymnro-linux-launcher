@@ -95,7 +95,7 @@ def runner_spec(name):
         return PINNED_RUNNERS[name]
     match = re.fullmatch(r"(dwproton-[0-9][^/]*?)-x86_64", name)
     if match:
-        base = "https://git.dawn.wine/dawn-winery/dwproton/releases/download"
+        base = "https://github.com/dawn-winery/dwproton-mirror/releases/download"
         return f"{base}/{match.group(1)}/{name}.tar.xz", None
     if re.fullmatch(r"GE-Proton[0-9][^/]*", name):
         base = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download"

@@ -34,17 +34,17 @@ umu-launcher, Proton builds and the WebView2 runtime as needed.
 
    Debian, Ubuntu, Pop!_OS:
    ```sh
-   sudo apt install ./hymnro-linux-launcher_1.1.1_amd64.deb
+   sudo apt install ./hymnro-linux-launcher_1.1.2_amd64.deb
    ```
 
    Arch Linux, CachyOS:
    ```sh
-   sudo pacman -U ./hymnro-linux-launcher-1.1.1-1-x86_64.pkg.tar.zst
+   sudo pacman -U ./hymnro-linux-launcher-1.1.2-1-x86_64.pkg.tar.zst
    ```
 
    Fedora, Nobara:
    ```sh
-   sudo dnf install ./hymnro-linux-launcher-1.1.1-1.x86_64.rpm
+   sudo dnf install ./hymnro-linux-launcher-1.1.2-1.x86_64.rpm
    ```
 
 2. Start **HymnRO Linux Launcher** from the applications menu, or run `hymnro-linux-launcher`.
@@ -128,8 +128,8 @@ Set the version in `src/hymnro_version.py`, update the documentation, and option
 `release-notes/<version>.md` with highlights and limitations. Push a matching tag, for example:
 
 ```sh
-git tag v1.1.1
-git push origin v1.1.1
+git tag v1.1.2
+git push origin v1.1.2
 ```
 
 GitHub Actions tests and builds each package in a Debian, Arch or Fedora environment, then creates
@@ -138,7 +138,7 @@ packages before publishing the draft. A tag that does not match the application 
 
 ## Version and credits
 
-Launcher version: **1.1.1**. Find the source and official downloads in the
+Launcher version: **1.1.2**. Find the source and official downloads in the
 [GitHub repository](https://github.com/vavedev/hymnro-linux-launcher) and its
 [releases](https://github.com/vavedev/hymnro-linux-launcher/releases).
 
