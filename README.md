@@ -20,7 +20,7 @@ The launcher does not include or download the game.
   Arch-based systems need the multilib repository enabled.
 
 - An existing HymnRO folder containing `HymnRO.exe` and `HymnRO Patcher.exe`.
-- An X11 session or XWayland. Native Wayland operation has not been verified.
+- An X11 or Wayland desktop session. On Wayland, XWayland is required for the game and diagnostics.
 - Enough disk space for the game, Proton runners and WebView2 runtime.
 - Internet access for the initial setup and game updates.
 
@@ -145,6 +145,7 @@ Launcher version: **1.1.1**. Find the source and official downloads in the
 The launcher, its Python implementation, and subsequent development were created by
 [vavedev](https://github.com/vavedev). The original Linux installation and run scripts by
 [Dundell2](https://github.com/ETomberg391) provided a starting point for parts of the project.
+Their [original scripts](https://github.com/ETomberg391/HymnRO-on-Linux) are available on GitHub.
 
 ## License and distribution
 
