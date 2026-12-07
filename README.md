@@ -25,7 +25,9 @@ The launcher does not include or download the game.
 - Internet access for the initial setup and game updates.
 
 Setup uses the distribution's package manager for system dependencies and may request administrator authorization. It downloads
-umu-launcher, Proton builds and the WebView2 runtime as needed.
+umu-launcher, Proton builds, Microsoft core fonts and the WebView2 runtime as needed. Core fonts
+are installed in the game client prefix through the GE-Proton/UMU-Proton winetricks integration;
+their availability may improve game text, but does not guarantee a particular font weight.
 
 ## Getting started
 
@@ -117,10 +119,18 @@ Remove the launcher with `sudo apt remove hymnro-linux-launcher`,
 `sudo pacman -R hymnro-linux-launcher`, or `sudo dnf remove hymnro-linux-launcher`.
 User configuration and game data remain in place.
 
-For development, install the dependencies in `requirements.txt` and run
-`python3 src/hymnro_launcher.py`. Installation, the preflight check and game operations run as
+For development, create a virtual environment and install the dependencies:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python src/hymnro_launcher.py
+```
+
+On Debian-based systems, install `python3-venv` if the `venv` module is unavailable.
+Installation, the preflight check and game operations run as
 Python backends in the same program (`hymnro_launcher.py --backend setup|play`). Run the tests
-with `python3 -m unittest discover -s tests`.
+with `.venv/bin/python -m unittest discover -s tests`.
 
 ## Preparing a release
 

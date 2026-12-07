@@ -25,6 +25,10 @@ DEFAULT_CLIENT_RUNNER = "GE-Proton10-22"          # Gepard rejects wine 11
 DEFAULT_LAUNCHER_RUNNER = "dwproton-11.0-16-x86_64"  # the patcher page has only been seen on wine 11
 WV2_EVERGREEN = "https://go.microsoft.com/fwlink/p/?linkid=2124701"
 WV2_REL = "drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application"
+CORE_FONTS = (
+    "andalemo.ttf", "arial.ttf", "arialbd.ttf", "ariblk.ttf", "comic.ttf", "cour.ttf",
+    "georgia.ttf", "impact.ttf", "times.ttf", "trebuc.ttf", "verdana.ttf", "webdings.ttf",
+)
 LAYERS = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
 WV2_KEYS = (
     r"HKLM\Software\WOW6432Node\Microsoft\EdgeUpdate",
@@ -481,10 +485,11 @@ class Setup:
         ok(f"prefix {prefix}")
 
     def step_prefixes(self):
-        say("5/6  prefixes, WebView2, appcompat pins")
+        say("5/6  prefixes, core fonts, WebView2, appcompat pins")
         client_pfx, launcher_pfx = self.pfx / "client", self.pfx / "launcher"
         self.make_prefix(self.client_runner, client_pfx)
         self.make_prefix(self.launcher_runner, launcher_pfx)
+        self.install_corefonts(client_pfx)
         for prefix, runner in ((client_pfx, self.client_runner), (launcher_pfx, self.launcher_runner)):
             for exe in ("HymnRO Patcher.exe", "HymnRO.exe"):
                 self.umu_run(runner, prefix, "run", "reg", "add", LAYERS, "/v", wine_path(self.game / exe),
@@ -500,6 +505,25 @@ class Setup:
             self.fill_webview2(self.client_runner, client_pfx, self.wv2_dir)
         self.wv2_win = "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\" + self.wv2_dir.name
         ok(f"WebView2 ready: {self.wv2_win}")
+
+    def install_corefonts(self, prefix):
+        fonts = real_prefix(prefix) / "drive_c/windows/Fonts"
+
+        def complete():
+            return (fonts / "corefonts.installed").is_file() and all(
+                (fonts / name).is_file() for name in CORE_FONTS
+            )
+
+        if complete():
+            ok(f"{prefix} already has Microsoft core fonts")
+            return
+        log = self.logs / "corefonts.log"
+        note(f"installing Microsoft core fonts in {prefix} with winetricks ...")
+        result = self.umu_run(self.client_runner, prefix, "waitforexitandrun",
+                              "winetricks", "corefonts", log=log)
+        if result.returncode != 0 or not complete():
+            raise SetupError(f"core fonts installation failed or is incomplete; see {log}")
+        ok(f"Microsoft core fonts installed in {prefix}")
 
     def regmirror(self, runner, src_prefix, dst_prefix, tag):
         src = real_prefix(src_prefix)

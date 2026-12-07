@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -147,6 +148,42 @@ class FileTests(unittest.TestCase):
         with self.assertRaises(EOFError):
             s.ask("Game folder", "", io.StringIO(""))
         self.assertEqual(s.ask("Game folder", "/x", io.StringIO("\n")), "/x")
+
+
+class CoreFontsTests(unittest.TestCase):
+    def test_installs_in_client_proton_prefix_and_skips_when_complete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            setup = s.Setup(s.build_parser().parse_args([]), env={"HOME": directory})
+            setup.logs = root / "logs"
+            setup.logs.mkdir()
+            prefix = root / "client"
+            fonts = prefix / "pfx/drive_c/windows/Fonts"
+            fonts.mkdir(parents=True)
+
+            def install(*_args, **_kwargs):
+                for name in (*s.CORE_FONTS, "corefonts.installed"):
+                    touch(fonts / name)
+                return SimpleNamespace(returncode=0)
+
+            setup.umu_run = Mock(side_effect=install)
+            setup.install_corefonts(prefix)
+            setup.umu_run.assert_called_once_with(
+                setup.client_runner, prefix, "waitforexitandrun", "winetricks", "corefonts",
+                log=setup.logs / "corefonts.log",
+            )
+            setup.install_corefonts(prefix)
+            self.assertEqual(setup.umu_run.call_count, 1)
+
+    def test_reports_failed_or_incomplete_installation(self):
+        for returncode in (0, 1):
+            with self.subTest(returncode=returncode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                setup = s.Setup(s.build_parser().parse_args([]), env={"HOME": directory})
+                setup.logs = root
+                setup.umu_run = Mock(return_value=SimpleNamespace(returncode=returncode))
+                with self.assertRaisesRegex(s.SetupError, "corefonts.log"):
+                    setup.install_corefonts(root / "client")
 
 
 if __name__ == "__main__":
