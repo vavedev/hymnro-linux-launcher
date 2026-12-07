@@ -5,8 +5,29 @@ import shlex
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 ROOT_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def private_directory(directory):
+    directory = Path(directory)
+    if directory.is_symlink():
+        raise OSError(f"Private directory must not be a symlink: {directory}")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+
+
+def open_private_log(path):
+    path = Path(path)
+    private_directory(path.parent)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 class Step:

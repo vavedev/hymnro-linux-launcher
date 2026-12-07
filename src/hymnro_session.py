@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from hymnro_distro import host_lib32_dir
+from hymnro_priv import open_private_log
 from hymnro_setup import find_umu, real_prefix
 from hymnro_wine import cursor_settings, display_dpi, strip_bundled_libs
 
@@ -267,8 +268,7 @@ class Session:
 
     def pfx_run(self, runner, prefix, log, *args, extra_env=None):
         """GUI launch: output goes to the log, and the process is remembered for teardown."""
-        self.logs.mkdir(parents=True, exist_ok=True)
-        with open(log, "wb") as stream:
+        with open_private_log(log) as stream:
             job = subprocess.Popen(
                 [self.umu or self.find_umu(), *args], cwd=self.game,
                 env=self.umu_env(runner, prefix, "waitforexitandrun", extra_env),

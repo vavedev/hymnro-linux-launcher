@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Native desktop frontend for the HymnRO Linux installer and launcher scripts."""
 
+import json
 import os
 import re
 import shlex
@@ -11,8 +12,8 @@ import tempfile
 from pathlib import Path
 
 
-from PyQt6.QtCore import QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, QTimer, Qt
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtCore import QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, QTimer, Qt, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -29,15 +30,17 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from hymnro_version import VERSION
-from hymnro_distro import gpu_vendors
+from hymnro_distro import UnsupportedDistro, gpu_vendors
 from hymnro_session import ConfigError, parse_config
 from hymnro_setup import find_game_near, looks_installed
+from hymnro_update import REPOSITORY, UpdateError, native_installation, version_tuple
 
 FROZEN = hasattr(sys, "_MEIPASS")
 ROOT = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parent.parent
@@ -177,7 +180,6 @@ class ProcessRunner:
         if self.process.write(payload) == -1:
             self.log.appendPlainText("Could not send input to the running command.")
             return
-        self.append_log_line("> " + text)
 
     def append_log_line(self, text):
         self.log.moveCursor(self.log.textCursor().MoveOperation.End)
@@ -228,9 +230,26 @@ class HymnROLauncher(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(18, 18, 18, 12)
 
-        heading = QLabel("HymnRO Linux Launcher")
-        heading.setObjectName("heading")
-        layout.addWidget(heading)
+        header = QHBoxLayout()
+        self.heading = QLabel("HymnRO Linux Launcher")
+        self.heading.setObjectName("heading")
+        header.addWidget(self.heading)
+        header.addStretch()
+        self.update_controls = QWidget()
+        updates = QHBoxLayout(self.update_controls)
+        updates.setContentsMargins(0, 0, 0, 0)
+        self.version_label = QLabel(f"v{VERSION}")
+        self.version_label.setObjectName("updateInfo")
+        updates.addWidget(self.version_label)
+        self.update_label = QLabel("Not checked")
+        self.update_label.setObjectName("updateInfo")
+        updates.addWidget(self.update_label)
+        self.update_button = QPushButton("Check for updates")
+        self.update_button.setObjectName("updateButton")
+        self.update_button.clicked.connect(lambda: self.check_for_updates(manual=True))
+        updates.addWidget(self.update_button)
+        header.addWidget(self.update_controls)
+        layout.addLayout(header)
 
         description = QLabel("Install and manage the Linux runtime, then launch HymnRO.")
         description.setObjectName("description")
@@ -269,12 +288,26 @@ class HymnROLauncher(QMainWindow):
         self.last_prompt = ""
         self.prompt_dialog = None
         self.selected_game_directory = self.load_selected_game_directory()
+        self.update_process = None
+        self.update_installing = False
+        self.update_restart_required = False
+        self.update_manual = False
+        self.update_output = ""
+        self.update_output_buffer = ""
 
         self.tabs = QTabWidget()
         self.launcher_tab_index = self.tabs.addTab(self.build_launch_tab(), "Launcher")
         self.tabs.addTab(self.build_about_tab(), "About")
+        self.tabs.currentChanged.connect(
+            lambda index: self.update_controls.setVisible(index == self.launcher_tab_index)
+        )
         layout.addWidget(self.tabs, 1)
         layout.addWidget(self.status)
+        self.install_progress = QProgressBar()
+        self.install_progress.setRange(0, 100)
+        self.install_progress.setValue(0)
+        self.install_progress.setVisible(False)
+        layout.addWidget(self.install_progress)
         self.setCentralWidget(central)
 
         self.apply_theme()
@@ -327,6 +360,31 @@ class HymnROLauncher(QMainWindow):
                 font-size: 19px;
                 font-weight: 700;
             }
+            QScrollArea#aboutScroll {
+                border: none;
+            }
+            QScrollArea#aboutScroll QScrollBar:vertical {
+                background: #18212b;
+                width: 10px;
+                margin: 4px 1px;
+                border-radius: 4px;
+            }
+            QScrollArea#aboutScroll QScrollBar::handle:vertical {
+                background: #526e82;
+                min-height: 32px;
+                border-radius: 4px;
+            }
+            QScrollArea#aboutScroll QScrollBar::handle:vertical:hover {
+                background: #6b8da4;
+            }
+            QScrollArea#aboutScroll QScrollBar::add-line:vertical,
+            QScrollArea#aboutScroll QScrollBar::sub-line:vertical {
+                height: 0;
+            }
+            QScrollArea#aboutScroll QScrollBar::add-page:vertical,
+            QScrollArea#aboutScroll QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
             QTabWidget::pane {
                 border: 1px solid #3b4855;
                 background: #252f3a;
@@ -359,6 +417,14 @@ class HymnROLauncher(QMainWindow):
             }
             QPushButton#primaryAction:hover {
                 background: #3b6d90;
+            }
+            QPushButton#updateButton {
+                padding: 4px 8px;
+                font-size: 11px;
+            }
+            QLabel#updateInfo {
+                color: #b7c1cc;
+                font-size: 11px;
             }
             QLineEdit, QPlainTextEdit {
                 background: #171f27;
@@ -432,19 +498,6 @@ class HymnROLauncher(QMainWindow):
         self.install_button = install
         self.command_controls.append(install)
 
-        self.install_progress_status = QLabel("Installation progress")
-        self.install_progress_status.setObjectName("description")
-        self.install_progress_status.setVisible(False)
-        actions_layout.addWidget(self.install_progress_status)
-        self.install_progress = QProgressBar()
-        self.install_progress.setRange(0, 100)
-        self.install_progress.setValue(0)
-        self.install_progress.setToolTip(
-            "The bar stays active during setup; the label shows the current installer stage."
-        )
-        self.install_progress.setVisible(False)
-        actions_layout.addWidget(self.install_progress)
-
         actions_layout.addStretch()
         columns.addWidget(actions_panel, 1)
 
@@ -512,6 +565,11 @@ class HymnROLauncher(QMainWindow):
         return page
 
     def build_about_tab(self):
+        scroll = QScrollArea()
+        scroll.setObjectName("aboutScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(18, 18, 18, 18)
@@ -600,7 +658,154 @@ class HymnROLauncher(QMainWindow):
         cards.addWidget(credits_card, 1)
         layout.addLayout(cards, 1)
         layout.addStretch()
-        return page
+        scroll.setWidget(page)
+        return scroll
+
+    def check_for_updates(self, manual=False):
+        if self.update_process or self.update_restart_required:
+            return
+        self.update_manual = manual
+        self.update_label.setText("Checking…")
+        self.update_label.setToolTip("")
+        self.start_update_process(["check"])
+
+    def start_update_process(self, args):
+        self.update_button.setEnabled(False)
+        self.update_output = ""
+        self.update_output_buffer = ""
+        process = QProcess(self)
+        self.update_process = process
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyRead.connect(self.read_update_output)
+        process.finished.connect(self.update_process_finished)
+        process.errorOccurred.connect(self.update_process_error)
+        command = backend_command("update", args)
+        process.start(command[0], command[1:])
+
+    def update_process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart and self.update_process:
+            self.finish_update_process(-1, self.update_process.errorString())
+
+    def update_process_finished(self, code, _status):
+        if self.update_process:
+            self.read_update_output()
+            if self.update_output_buffer:
+                self.handle_update_line(self.update_output_buffer)
+                self.update_output_buffer = ""
+            self.finish_update_process(code, self.update_output.strip())
+
+    def read_update_output(self):
+        if not self.update_process:
+            return
+        self.update_output_buffer += bytes(self.update_process.readAll()).decode("utf-8", "replace")
+        while "\n" in self.update_output_buffer:
+            line, self.update_output_buffer = self.update_output_buffer.split("\n", 1)
+            self.handle_update_line(line.rstrip("\r"))
+
+    def handle_update_line(self, line):
+        if self.update_installing and self.show_download_progress(line):
+            return
+        if self.update_installing and line == "HYMNRO_DOWNLOAD_END":
+            self.install_progress.setFormat("Download verified")
+            return
+        self.update_output = (self.update_output + line + "\n")[-20000:]
+        if self.update_installing and line.startswith(("Downloading and verifying", "Requesting administrator")):
+            self.status.setText(line)
+
+    def finish_update_process(self, code, output):
+        process = self.update_process
+        self.update_process = None
+        process.deleteLater()
+        installing = self.update_installing
+        self.update_installing = False
+        self.update_button.setEnabled(not self.update_restart_required)
+        self.update_action_states()
+        if code != 0:
+            message = output or f"Update command failed (exit {code})."
+            self.update_label.setText("Update failed" if installing else "Check failed")
+            self.update_label.setToolTip(message)
+            if installing or self.update_manual:
+                QMessageBox.warning(self, "Launcher update", message)
+            if installing:
+                self.status.setText("Launcher update failed.")
+                self.install_progress.setFormat("Update failed")
+            return
+        if installing:
+            self.update_restart_required = True
+            self.update_button.setEnabled(False)
+            self.update_label.setText("Restart to finish")
+            self.status.setText("Launcher update installed; restart the launcher.")
+            self.install_progress.setRange(0, 100)
+            self.install_progress.setValue(100)
+            self.install_progress.setFormat("Update installed")
+            self.update_action_states()
+            QMessageBox.information(self, "Launcher update", "Update installed. Close and reopen the launcher.")
+            return
+        try:
+            result = json.loads(output)
+            version = result["version"]
+            if version is not None:
+                version_tuple(version)
+        except (ValueError, KeyError, TypeError, UpdateError) as error:
+            self.update_label.setText("Check failed")
+            self.update_label.setToolTip(f"Invalid update response: {error}")
+            if self.update_manual:
+                QMessageBox.warning(self, "Launcher update", f"Invalid update response: {error}")
+            return
+        if not version:
+            self.update_label.setText("Up to date")
+            if self.update_manual:
+                QMessageBox.information(self, "Launcher update", f"Version {VERSION} is up to date.")
+            return
+        self.update_label.setText(f"v{version} available")
+        try:
+            installed = native_installation()
+        except (OSError, UnsupportedDistro) as error:
+            QMessageBox.warning(self, "Launcher update", f"Could not identify the installation: {error}")
+            return
+        if not installed:
+            answer = QMessageBox.question(
+                self, "Launcher update",
+                f"A new update has been found (version {version}). Automatic installation is only available for the "
+                "installed native package. Open the releases page?",
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                if not QDesktopServices.openUrl(QUrl(f"{REPOSITORY}/releases")):
+                    QMessageBox.warning(self, "Launcher update", "Could not open the releases page.")
+            return
+        answer = QMessageBox.question(
+            self, "Launcher update",
+            f"A new update has been found (version {version}). "
+            "Would you like to update to the latest version?\n\n"
+            "The package is unsigned. Its SHA-256 digest will be checked against GitHub's release "
+            "checksum manifest. Administrator authorization and a launcher restart are required.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if self.process_runner.is_running() or self.active_hymnro_processes():
+            QMessageBox.warning(self, "Launcher update", "Close HymnRO and stop running commands before updating.")
+            return
+        self.update_installing = True
+        self.update_label.setText(f"Installing v{version}…")
+        self.status.setText(f"Preparing launcher update {version}…")
+        self.install_progress.setRange(0, 100)
+        self.install_progress.setValue(0)
+        self.install_progress.setFormat("Preparing update")
+        self.install_progress.setVisible(True)
+        self.update_action_states()
+        self.start_update_process(["install", version])
+
+    def closeEvent(self, event):
+        if self.update_installing:
+            QMessageBox.warning(self, "Launcher update", "Wait for the package update to finish before closing.")
+            event.ignore()
+            return
+        if self.update_process:
+            process = self.update_process
+            self.update_process = None
+            process.kill()
+            process.waitForFinished(3000)
+        super().closeEvent(event)
 
     def config_value(self, key):
         if not CONF.exists():
@@ -782,12 +987,13 @@ class HymnROLauncher(QMainWindow):
             self.refresh_status()
             return
         active_processes = self.active_hymnro_processes()
-        blocked = command_running or bool(active_processes)
+        update_blocked = self.update_installing or self.update_restart_required
+        blocked = command_running or bool(active_processes) or update_blocked
         for control in self.command_controls:
             control.setEnabled(not blocked)
         stopping = command_running and self.process_runner.stopping
         self.play_button.setText("Stopping…" if stopping else "Stop" if command_running else "Play HymnRO")
-        self.play_button.setEnabled(not stopping and (command_running or not active_processes))
+        self.play_button.setEnabled(not update_blocked and not stopping and (command_running or not active_processes))
         if active_processes and not command_running:
             names = " and ".join(sorted(set(active_processes)))
             self.status.setText(f"HymnRO {names} is already running; close it to enable actions.")
@@ -830,10 +1036,10 @@ class HymnROLauncher(QMainWindow):
         self.install_progress_buffer = ""
         self.install_progress_step = 0
         self.install_progress_total = 0
-        self.install_progress_status.setText("Preparing installation…")
-        self.install_progress.setRange(0, 0)
-        self.install_progress.setFormat("")
-        self.install_progress_status.setVisible(True)
+        self.status.setText("Preparing installation…")
+        self.install_progress.setRange(0, 100)
+        self.install_progress.setValue(0)
+        self.install_progress.setFormat("Preparing installation")
         self.install_progress.setVisible(True)
         self.process_runner.start(backend_command("setup", args), isolate=True)
         if self.process_runner.is_running():
@@ -952,32 +1158,60 @@ class HymnROLauncher(QMainWindow):
 
     def update_install_progress(self, raw_line):
         line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw_line).strip()
+        if self.show_download_progress(line):
+            return
+        if line == "HYMNRO_DOWNLOAD_END":
+            self.show_install_stages()
+            return
         match = re.match(r"^==\s*(\d+)\s*/\s*(\d+)\s*(.*)$", line)
         if match:
             self.install_progress_step = int(match.group(1))
             self.install_progress_total = int(match.group(2))
             title = match.group(3).strip()
-            self.install_progress.setRange(0, 0)
-            self.install_progress.setFormat("")
-            self.install_progress_status.setText(
-                f"Installing · step {self.install_progress_step}/"
-                f"{self.install_progress_total}: {title}"
-            )
-            self.status.setText(
-                f"Installing: step {self.install_progress_step}/"
-                f"{self.install_progress_total} — {title}"
-            )
+            self.show_install_stages()
+            self.status.setText(f"Installing: {self.install_progress.format()} — {title}")
+        elif line.startswith(".."):
+            self.status.setText(f"Installing: {line.removeprefix('..').strip()}")
         elif "setup complete" in line.casefold():
             total = self.install_progress_total
             if total:
                 self.install_progress.setRange(0, total)
                 self.install_progress.setValue(total)
                 self.install_progress.setFormat(f"All {total} stages complete")
-            self.install_progress_status.setText(
-                "Installation complete."
-            )
-            self.status.setText(self.install_progress_status.text())
+            self.status.setText("Installation complete.")
             self.install_progress_active = False
+
+    def show_install_stages(self):
+        total = self.install_progress_total
+        if total:
+            completed = max(0, min(self.install_progress_step - 1, total))
+            self.install_progress.setRange(0, total)
+            self.install_progress.setValue(completed)
+            self.install_progress.setFormat(f"{completed}/{total} stages complete")
+
+    def show_download_progress(self, line):
+        match = re.fullmatch(r"HYMNRO_DOWNLOAD (\d+) (\d+)", line)
+        if not match:
+            return False
+        received, total = map(int, match.groups())
+
+        def display_size(size):
+            if size < 1024:
+                return f"{size} B"
+            if size < 1024 * 1024:
+                return f"{size / 1024:.1f} KiB"
+            return f"{size / 1048576:.1f} MiB"
+
+        self.install_progress.setRange(0, 100)
+        if total and received <= total:
+            self.install_progress.setValue(received * 100 // total)
+            self.install_progress.setFormat(
+                f"Downloading {display_size(received)} / {display_size(total)} (%p%)"
+            )
+        else:
+            self.install_progress.setValue(0)
+            self.install_progress.setFormat(f"Downloaded {display_size(received)} (size unknown)")
+        return True
 
     def update_command_activity(self, text):
         self.command_activity_buffer = (self.command_activity_buffer + text)[-4000:]
@@ -1273,18 +1507,13 @@ class HymnROLauncher(QMainWindow):
                 self.install_progress.setRange(0, 100)
                 self.install_progress.setValue(100)
                 self.install_progress.setFormat("Installation complete")
-                self.install_progress_status.setText("Installation complete.")
+                self.status.setText("Installation complete.")
             else:
-                total = self.install_progress_total
-                completed = max(0, self.install_progress_step - 1)
-                self.install_progress.setRange(0, 100)
-                self.install_progress.setValue(
-                    int(completed * 100 / total) if total else 0
-                )
+                self.show_install_stages()
                 self.install_progress.setFormat("Installation stopped")
-                self.install_progress_status.setText(
+                self.status.setText(
                     f"Installation stopped at step {self.install_progress_step}/"
-                    f"{total or '?'} (exit code {exit_code})."
+                    f"{self.install_progress_total or '?'} (exit code {exit_code})."
                 )
         check_after_install = self.install_check_pending
         self.install_check_pending = False
@@ -1466,6 +1695,9 @@ def main():
         if sys.argv[2] == "play":
             from hymnro_play import main as play_main
             sys.exit(play_main(sys.argv[3:]))
+        if sys.argv[2] == "update":
+            from hymnro_update import main as update_main
+            sys.exit(update_main(sys.argv[3:]))
         sys.exit(f"unknown backend {sys.argv[2]!r}")
     app = QApplication(sys.argv)
     app.setApplicationName("HymnRO Linux Launcher")
@@ -1478,6 +1710,7 @@ def main():
         return
     window.show()
     window.center_on_screen()
+    QTimer.singleShot(0, window.check_for_updates)
     sys.exit(app.exec())
 
 

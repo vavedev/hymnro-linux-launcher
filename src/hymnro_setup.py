@@ -18,7 +18,8 @@ from pathlib import Path
 
 import hymnro_distro as distro_mod
 from hymnro_install import RUNNERS as PINNED_RUNNERS, newest_webview2
-from hymnro_priv import Privileged, Step
+from hymnro_priv import Privileged, Step, open_private_log, private_directory
+from hymnro_progress import DownloadProgress, download_finished
 from hymnro_wine import strip_bundled_libs
 
 DEFAULT_CLIENT_RUNNER = "GE-Proton10-22"          # Gepard rejects wine 11
@@ -67,7 +68,7 @@ def ask(prompt, default="", stdin=sys.stdin):
     if not line:
         raise EOFError("input closed")
     reply = line.rstrip("\n") or default
-    print(reply, file=sys.stderr, flush=True)
+
     return reply
 
 
@@ -221,8 +222,20 @@ def download(url, target, *, opener=urllib.request.urlopen):
     part = Path(str(target) + ".part")
     try:
         with opener(url, timeout=60) as response, part.open("wb") as file:
-            shutil.copyfileobj(response, file, length=1024 * 1024)
+            length = response.headers.get("Content-Length", "")
+            total = int(length) if length.isascii() and length.isdigit() else 0
+            progress = DownloadProgress(total)
+            received = 0
+            progress.report(0)
+            while chunk := response.read(256 * 1024):
+                file.write(chunk)
+                received += len(chunk)
+                progress.report(received)
+            if total and received != total:
+                raise OSError(f"Download size mismatch: received {received} of {total} bytes")
+            progress.report(received, force=True)
         part.replace(target)
+        download_finished()
     except BaseException:
         part.unlink(missing_ok=True)
         raise
@@ -283,7 +296,7 @@ class Setup:
         if capture:
             return subprocess.run([self.umu, *args], capture_output=True, text=True, **kwargs)
         if log:
-            with open(log, "w") as handle:
+            with open_private_log(log) as handle:
                 return subprocess.run([self.umu, *args], stdout=handle, stderr=subprocess.STDOUT, **kwargs)
         return subprocess.run([self.umu, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
 
@@ -448,8 +461,9 @@ class Setup:
 
     def step_runners(self):
         say("4/6  Proton builds")
-        for directory in (self.runners, self.pfx, self.logs):
+        for directory in (self.runners, self.pfx):
             directory.mkdir(parents=True, exist_ok=True)
+        private_directory(self.logs)
         for name in dict.fromkeys((self.client_runner, self.launcher_runner)):
             self.install_runner(name)
             wine = self.runners / name / "files/bin/wine"
@@ -479,9 +493,7 @@ class Setup:
         log = self.logs / f"pfx-{prefix.name}-{runner}.log"
         result = self.umu_run(runner, prefix, "run", "cmd", "/c", "ver", log=log)
         if result.returncode != 0 or not (real_prefix(prefix) / "user.reg").is_file():
-            tail = log.read_text().splitlines()[-5:] if log.is_file() else []
-            print("\n".join(tail))
-            raise SetupError(f"prefix creation failed with {runner}")
+            raise SetupError(f"prefix creation failed with {runner}; see {log}")
         ok(f"prefix {prefix}")
 
     def step_prefixes(self):
@@ -653,7 +665,7 @@ def main(argv=None):
     os.environ.update(cleaned)
     try:
         Setup(args).run()
-    except SetupError as error:
+    except (SetupError, OSError) as error:
         print(f"\nERROR: {error}", file=sys.stderr)
         return 1
     return 0

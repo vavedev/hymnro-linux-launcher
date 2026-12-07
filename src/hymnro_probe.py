@@ -335,13 +335,11 @@ class Probe:
                 break
         s.kill_prefix(runner, prefix)
         new_saved = savedir.stat().st_mtime if savedir.is_dir() else 0
-        tail = "\n".join("    " + line for line in log.read_text(errors="replace").splitlines()[-5:]) if log.exists() else ""
         if dialog:
             self.say(f"  verdict: {runner.name} REJECTED - Gepard dialog: {dialog}")
             return 1
         if not ever:
-            self.say(f"  verdict: {runner.name} REJECTED - the client never started; log tail:")
-            self.say(tail)
+            self.say(f"  verdict: {runner.name} REJECTED - the client never started; see {log}")
             return 1
         if new_saved > saved:
             self.say(f"  verdict: {runner.name} usable - no dialog, and the client got far enough to")
@@ -350,8 +348,7 @@ class Probe:
         if died_at is not None and died_at <= 20:
             self.say(f"  verdict: {runner.name} REJECTED - silent kill: the client died after {died_at}s with")
             self.say(f"           no Gepard dialog, {'only a transient window' if everwin else 'no window at all'},")
-            self.say("           and no savedata write. Log tail:")
-            self.say(tail)
+            self.say(f"           and no savedata write. See {log}")
             return 1
         if everwin and alive:
             self.say(f"  verdict: {runner.name} usable - client window mapped and process alive at {t}s, no dialog")

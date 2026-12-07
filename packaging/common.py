@@ -10,8 +10,8 @@ PACKAGE = "hymnro-linux-launcher"
 VERSION = runpy.run_path(str(ROOT / "src/hymnro_version.py"))["VERSION"]
 REQUIRED_MODULES = (
     "hymnro_check.py", "hymnro_distro.py", "hymnro_install.py", "hymnro_launcher.py",
-    "hymnro_play.py", "hymnro_priv.py", "hymnro_probe.py", "hymnro_profile.py",
-    "hymnro_relay.py", "hymnro_session.py", "hymnro_setup.py", "hymnro_version.py",
+    "hymnro_play.py", "hymnro_priv.py", "hymnro_probe.py", "hymnro_profile.py", "hymnro_progress.py",
+    "hymnro_relay.py", "hymnro_session.py", "hymnro_setup.py", "hymnro_update.py", "hymnro_version.py",
     "hymnro_wine.py",
 )
 

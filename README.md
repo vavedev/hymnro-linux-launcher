@@ -36,17 +36,17 @@ their availability may improve game text, but does not guarantee a particular fo
 
    Debian, Ubuntu, Pop!_OS:
    ```sh
-   sudo apt install ./hymnro-linux-launcher_1.1.2_amd64.deb
+   sudo apt install ./hymnro-linux-launcher_1.2.0_amd64.deb
    ```
 
    Arch Linux, CachyOS:
    ```sh
-   sudo pacman -U ./hymnro-linux-launcher-1.1.2-1-x86_64.pkg.tar.zst
+   sudo pacman -U ./hymnro-linux-launcher-1.2.0-1-x86_64.pkg.tar.zst
    ```
 
    Fedora, Nobara:
    ```sh
-   sudo dnf install ./hymnro-linux-launcher-1.1.2-1.x86_64.rpm
+   sudo dnf install ./hymnro-linux-launcher-1.2.0-1.x86_64.rpm
    ```
 
 2. Start **HymnRO Linux Launcher** from the applications menu, or run `hymnro-linux-launcher`.
@@ -67,12 +67,35 @@ across launches and used for setup, checks and game operations.
 - **Game Setup** opens the game's own resolution and graphics settings.
 - **Install HymnRO Runners** installs or repairs the compatibility environment.
 - **Check** verifies the installed components and graphics requirements.
+- **Check for updates** opposite the launcher title checks for a newer launcher release.
+
+The progress bar at the bottom shows completed setup stages, switching to byte-based download
+progress when the download size is known. If a server does not report a size, it shows downloaded
+bytes instead. Package installation and other setup stages do not have a measurable percentage.
 
 
 When an NVIDIA GPU is detected, the launcher offers NVIDIA offload for the game client. Otherwise it
 prefers an integrated Vulkan GPU when one is detected. The switch is remembered across launches;
 changing it does not run a check. Use **Check** to refresh the displayed requirements. Play still
 checks the environment before launching.
+
+## Launcher updates
+
+The launcher checks GitHub for a newer stable release at startup; you can also check from the
+Launcher tab. The current version and check status are displayed beside the button.
+For an installed native package, it offers to download and install the matching package after
+confirmation. Close the game and stop launcher commands first. Installation requires `pkexec`,
+administrator authorization and a launcher restart. Source runs only offer the releases page and
+never modify the installed package.
+
+Startup checks use GitHub's latest-release redirect rather than its rate-limited REST API. Update
+downloads are checked against the release's `SHA256SUMS` manifest, but packages are unsigned:
+this verifies the download against GitHub, not an independent publisher signature. Distribution
+package-signature policies still apply and may reject an unsigned package. GitHub may still
+temporarily throttle requests; retry later if a check fails. Network, authorization and
+package-manager errors are reported in the update dialog. Versions before 1.2.0 must be updated
+manually to gain this feature. Checks do not use a GitHub account or send a token; GitHub receives
+the normal connection details, including the user's IP address.
 
 ## Display and troubleshooting
 
@@ -95,6 +118,10 @@ The installer stores its configuration in `~/.config/hymnro/linux.env`; runners,
 logs default to `~/.local/share/hymnro`. Installing or repairing the runners does not download the
 game itself. A manually selected game folder is stored alongside the configuration in
 `linux.env.game-directory`, and the GPU preference in `linux.env.gpu`.
+The launcher restricts its logs directory to the current user; third-party logs can still contain
+sensitive data, so review them before sharing. The logs directory must not be a symlink.
+The game's login token must be passed as a client
+process argument, which may be visible to local users depending on system `/proc` permissions.
 
 ## Building from source
 
@@ -138,17 +165,17 @@ Set the version in `src/hymnro_version.py`, update the documentation, and option
 `release-notes/<version>.md` with highlights and limitations. Push a matching tag, for example:
 
 ```sh
-git tag v1.1.2
-git push origin v1.1.2
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 GitHub Actions tests and builds each package in a Debian, Arch or Fedora environment, then creates
-a draft GitHub release with the packages and generated notes. Review the notes and test the
+a draft GitHub release with the packages, `SHA256SUMS` and generated notes. Review the notes and test the
 packages before publishing the draft. A tag that does not match the application version fails.
 
 ## Version and credits
 
-Launcher version: **1.1.2**. Find the source and official downloads in the
+Launcher version: **1.2.0**. Find the source and official downloads in the
 [GitHub repository](https://github.com/vavedev/hymnro-linux-launcher) and its
 [releases](https://github.com/vavedev/hymnro-linux-launcher/releases).
 

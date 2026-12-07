@@ -55,6 +55,26 @@ class PackageStepTests(unittest.TestCase):
 
 
 class PrivilegeTests(unittest.TestCase):
+    def test_existing_logs_are_private_and_log_symlinks_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "logs"
+            directory.mkdir(mode=0o755)
+            directory.chmod(0o755)
+            log = directory / "client.log"
+            log.write_text("old")
+            log.chmod(0o644)
+            with priv.open_private_log(log) as stream:
+                stream.write(b"new")
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            target = Path(temporary) / "target"
+            target.write_text("keep")
+            link = directory / "linked.log"
+            link.symlink_to(target)
+            with self.assertRaises(OSError):
+                priv.open_private_log(link)
+            self.assertEqual(target.read_text(), "keep")
+
     def test_pkexec_script_quotes_arguments_and_marks_optional_steps(self):
         steps = [priv.Step(["apt-get", "install", "a b"], True), priv.Step(["apt-get", "install", "x"], False, "x")]
         text = priv.pkexec_script(steps)
@@ -148,6 +168,32 @@ class FileTests(unittest.TestCase):
         with self.assertRaises(EOFError):
             s.ask("Game folder", "", io.StringIO(""))
         self.assertEqual(s.ask("Game folder", "/x", io.StringIO("\n")), "/x")
+
+    def test_download_reports_bytes_and_rejects_truncated_response(self):
+        class Response(io.BytesIO):
+            def __init__(self, content, length):
+                super().__init__(content)
+                self.headers = {"Content-Length": length} if length else {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "runner"
+            for length in ("524288", ""):
+                output = io.StringIO()
+                with self.subTest(length=length), \
+                     unittest.mock.patch("sys.stdout", output):
+                    s.download("https://example.test/runner", target,
+                               opener=lambda *_args, **_kwargs: Response(b"x" * 524288, length))
+                    self.assertIn(f"HYMNRO_DOWNLOAD 262144 {length or '0'}", output.getvalue())
+                    self.assertIn("HYMNRO_DOWNLOAD_END", output.getvalue())
+                    self.assertEqual(target.stat().st_size, 524288)
+            output = io.StringIO()
+            with unittest.mock.patch("sys.stdout", output):
+                with self.assertRaisesRegex(OSError, "size mismatch"):
+                    s.download("https://example.test/runner", target,
+                               opener=lambda *_args, **_kwargs: Response(b"short", "100"))
+            self.assertNotIn("HYMNRO_DOWNLOAD_END", output.getvalue())
+            self.assertEqual(target.stat().st_size, 524288)
+            self.assertFalse(target.with_name("runner.part").exists())
 
 
 class CoreFontsTests(unittest.TestCase):

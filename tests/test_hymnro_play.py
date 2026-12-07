@@ -15,6 +15,20 @@ from hymnro_session import Session, compat_flags, log_pixels, parse_config, pars
 
 
 class ConfigTests(unittest.TestCase):
+    def test_captured_client_arguments_are_never_reported(self):
+        launcher = Mock()
+        launcher.s.proc = Path("/proc")
+        launcher.s.launcher_pfx = "/prefix"
+        backend = play_mod.SplitBackend(launcher)
+        argv = ["HymnRO.exe", "-t:example-secret", "example-user", "another-sensitive-argument"]
+        with patch.object(play_mod, "find_client_launch", return_value=argv):
+            self.assertEqual(backend.find_client(), argv)
+        logged = str(launcher.say.call_args_list)
+        self.assertIn("arguments omitted", logged)
+        self.assertNotIn("example-secret", logged)
+        self.assertNotIn("example-user", logged)
+        self.assertNotIn("another-sensitive-argument", logged)
+
     def test_reads_quoted_values_without_executing_them(self):
         values = parse_config("# note\nexport A='x y'\nB=\"$HOME/z\"\nC=$(touch /tmp/never)\nbad line\n")
         self.assertEqual(values["A"], "x y")

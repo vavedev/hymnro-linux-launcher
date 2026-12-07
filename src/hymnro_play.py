@@ -17,6 +17,7 @@ from pathlib import Path
 
 from hymnro_check import check
 from hymnro_probe import Probe
+from hymnro_priv import private_directory
 from hymnro_profile import reset_profile
 from hymnro_relay import find_client_launch, run_split_session
 from hymnro_session import (GAME_FILES, GEPARD_CLIENT_RUNNER, ConfigError, Session,
@@ -66,17 +67,6 @@ def new_lines(path, before):
         return Path(path).read_text(errors="replace").splitlines()[before:]
     except OSError:
         return []
-
-
-def tail(path, count):
-    try:
-        return Path(path).read_text(errors="replace").splitlines()[-count:]
-    except OSError:
-        return []
-
-
-def hide_token(arguments):
-    return " ".join("-t:<hidden>" if argument.startswith("-t:") else argument for argument in arguments)
 
 
 class Launcher:
@@ -138,9 +128,7 @@ class Launcher:
             if any(re.search(r"Up to date|pending|complete|failed|error", line) for line in new_lines(log, before)):
                 break
         s.kill_prefix(s.launcher_runner, s.launcher_pfx)
-        self.say("patch phase:")
-        for line in new_lines(log, before)[-5:]:
-            self.say(line)
+        self.say(f"patch phase finished; see {log}")
         return 0
 
     def client(self, token_file):
@@ -162,9 +150,7 @@ class Launcher:
         self.say(f"starting HymnRO.exe on {Path(s.client_runner).name}")
         self.say("(this token came from HymnRO Patcher.exe; a client without one quits by itself)")
         log = self.run_client(["1rag1", f"-t:{token}", user_id, "G", "Ragnarok"])
-        self.say("client exited; tail:")
-        for line in tail(log, 5):
-            self.say(line)
+        self.say(f"client exited; log: {log}")
         return 0
 
     def play(self):
@@ -203,9 +189,7 @@ class Launcher:
         try:
             return run_split_session(backend, s.game / "HymnPatch.log")
         except (TimeoutError, RuntimeError, ValueError) as error:
-            s.complain(f"{error}. Patcher log tail:")
-            for line in tail(s.logs / "patcher.log", 8):
-                s.complain(line)
+            s.complain(f"{error}. Patcher log: {s.logs / 'patcher.log'}")
             return 1
 
     def reset_profile(self):
@@ -248,7 +232,7 @@ class SplitBackend:
         argv = find_client_launch(s.proc, Path(s.launcher_pfx))
         if argv and not self.announced:
             self.announced = True
-            self.launcher.say(f"captured launch: HymnRO.exe {hide_token(argv[1:])}")
+            self.launcher.say("captured launch: HymnRO.exe (arguments omitted)")
         return argv
 
     def stop_patcher(self):
@@ -261,9 +245,7 @@ class SplitBackend:
         time.sleep(3)
         self.launcher.say(f"relaunching the same command line on {Path(s.client_runner).name} ...")
         log = self.launcher.run_client(arguments)
-        self.launcher.say("client exited; log tail:")
-        for line in tail(log, 8):
-            self.launcher.say(line)
+        self.launcher.say(f"client exited; log: {log}")
         return 0
 
     def report(self, message):
@@ -324,7 +306,7 @@ def main(argv=None):
             session.complain("--nvidia cannot be used with --single: the patcher and client share one Wine launch.")
             session.complain("Use the default token-relay mode so only HymnRO.exe is launched with NVIDIA offload.")
             return 1
-        session.logs.mkdir(parents=True, exist_ok=True)
+        private_directory(session.logs)
         if mode in ("ui", "patch", "play", "setup", "client"):
             session.apply_dpi()
         launcher = Launcher(session)
@@ -340,7 +322,7 @@ def main(argv=None):
         if mode == "wine":
             return launcher.wine(args.wine)
         return getattr(launcher, mode)()
-    except ConfigError as error:
+    except (ConfigError, OSError) as error:
         print(error, file=sys.stderr)
         return 1
 

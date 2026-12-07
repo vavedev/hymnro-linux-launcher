@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from PyQt6.QtCore import QEventLoop, QPoint, QProcess, QTimer, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLabel, QPlainTextEdit
+from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QPlainTextEdit, QScrollArea
 from hymnro_launcher import ProcessRunner
 import hymnro_launcher
 
@@ -75,6 +75,16 @@ class ProcessRunnerTests(unittest.TestCase):
         runner.kill_if_running(old_process)
         runner.process.kill.assert_not_called()
 
+    def test_command_input_is_not_echoed_into_the_log(self):
+        log = QPlainTextEdit()
+        runner = ProcessRunner(log, QLabel(), Mock(), Mock(), Mock())
+        runner.process = Mock()
+        runner.process.state.return_value = QProcess.ProcessState.Running
+        runner.process.write.return_value = 15
+        runner.send_input("example-secret")
+        runner.process.write.assert_called_once_with(b"example-secret\n")
+        self.assertNotIn("example-secret", log.toPlainText())
+
     def test_failed_start_reports_error_once_and_restores_play(self):
         with tempfile.TemporaryDirectory() as temporary, \
              patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
@@ -130,6 +140,32 @@ class ProcessRunnerTests(unittest.TestCase):
             self.assertTrue(any("https://github.com/vavedev/hymnro-linux-launcher/releases" in text for text in texts))
             self.assertTrue(any('href="https://github.com/vavedev/hymnro-linux-launcher"' in text for text in texts))
             self.assertTrue(any('href="https://github.com/vavedev"' in text for text in texts))
+            window.close()
+
+    def test_about_scrolls_without_clipping_feature_and_credit_text(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]):
+            window = hymnro_launcher.HymnROLauncher()
+            window.install_progress.show()
+            window.tabs.setCurrentIndex(1)
+            window.show()
+            self.application.processEvents()
+            scroll = window.tabs.currentWidget()
+            self.assertIsInstance(scroll, QScrollArea)
+            self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+            labels = [
+                label for label in scroll.findChildren(QLabel)
+                if "Launch and manage" in label.text() or "Launcher and Python implementation" in label.text()
+            ]
+            self.assertEqual(len(labels), 2)
+            for label in labels:
+                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+            scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+            self.application.processEvents()
+            for label in labels:
+                self.assertLess(label.mapTo(scroll.viewport(), label.rect().bottomRight()).y(),
+                                scroll.viewport().height())
             window.close()
 
     def test_gpu_preference_persists_without_running_checks(self):
@@ -217,7 +253,7 @@ class ProcessRunnerTests(unittest.TestCase):
             warning.assert_called_once()
             window.close()
 
-    def test_main_does_not_schedule_startup_check(self):
+    def test_main_schedules_update_but_not_requirement_check(self):
         window = Mock()
         window.detect_game_directory.return_value = Path("/game")
         with patch.object(hymnro_launcher.sys, "argv", ["launcher"]), \
@@ -227,9 +263,205 @@ class ProcessRunnerTests(unittest.TestCase):
             app.return_value.exec.return_value = 0
             with self.assertRaises(SystemExit):
                 hymnro_launcher.main()
-            schedule.assert_not_called()
+            schedule.assert_called_once_with(0, window.check_for_updates)
             window.check_when_ready.assert_not_called()
             window.choose_game_directory.assert_not_called()
+
+    def test_update_check_runs_asynchronously_and_reports_current_version(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]), \
+             patch.object(hymnro_launcher, "backend_command",
+                          return_value=[sys.executable, "-c", 'print(\'{"version": null}\')']), \
+             patch.object(hymnro_launcher.QMessageBox, "information") as info:
+            window = hymnro_launcher.HymnROLauncher()
+            window.check_for_updates(manual=True)
+            self.assertEqual(window.update_label.text(), "Checking…")
+            loop = QEventLoop()
+            window.update_process.finished.connect(loop.quit)
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+            self.assertIsNone(window.update_process)
+            self.assertTrue(window.update_button.isEnabled())
+            self.assertEqual(window.update_label.text(), "Up to date")
+            info.assert_called_once()
+            window.close()
+
+    def test_automatic_update_check_failure_is_visible_with_details(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]), \
+             patch.object(hymnro_launcher.QMessageBox, "warning") as warning:
+            window = hymnro_launcher.HymnROLauncher()
+            window.update_process = Mock()
+            window.finish_update_process(1, "Connection failed")
+            self.assertEqual(window.update_label.text(), "Check failed")
+            self.assertEqual(window.update_label.toolTip(), "Connection failed")
+            warning.assert_not_called()
+            window.close()
+
+    def test_update_controls_are_on_launcher_tab_and_show_version(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]):
+            window = hymnro_launcher.HymnROLauncher()
+            window.show()
+            self.application.processEvents()
+            self.assertTrue(window.update_button.isVisible())
+            self.assertEqual(window.version_label.text(), f"v{hymnro_launcher.VERSION}")
+            self.assertEqual(window.update_label.text(), "Not checked")
+            title_right = window.heading.mapTo(window, window.heading.rect().topRight())
+            version_left = window.version_label.mapTo(window, window.version_label.rect().topLeft())
+            title_center = window.heading.mapTo(window, window.heading.rect().center())
+            button_center = window.update_button.mapTo(window, window.update_button.rect().center())
+            self.assertGreater(version_left.x(), title_right.x())
+            self.assertLessEqual(abs(title_center.y() - button_center.y()), 2)
+            window.check_for_updates = Mock()
+            window.update_button.click()
+            window.check_for_updates.assert_called_once_with(manual=True)
+            window.tabs.setCurrentIndex(1)
+            self.application.processEvents()
+            self.assertFalse(window.update_button.isVisible())
+            window.close()
+
+    def test_setup_progress_tracks_completed_stages_and_download_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]):
+            window = hymnro_launcher.HymnROLauncher()
+            window.install_progress_active = True
+            window.handle_process_output("== 4/6 Proton builds\nHYMNRO_DOWNLOAD 50 ")
+            self.assertEqual((window.install_progress.value(), window.install_progress.maximum()), (3, 6))
+            self.assertIn(window.install_progress.format(), window.status.text())
+            window.handle_process_output("100\n")
+            self.assertEqual(window.install_progress.value(), 50)
+            self.assertIn("50 B / 100 B", window.install_progress.format())
+            window.handle_process_output("HYMNRO_DOWNLOAD 262144 0\n")
+            self.assertEqual(window.install_progress.value(), 0)
+            self.assertIn("size unknown", window.install_progress.format())
+            window.handle_process_output("HYMNRO_DOWNLOAD_END\n== 5/6 prefixes\n")
+            self.assertEqual((window.install_progress.value(), window.install_progress.maximum()), (4, 6))
+            self.assertIn("4/6 stages complete", window.status.text())
+            self.assertNotIn("5/6", window.status.text())
+            window.handle_process_output("setup complete; the game is not started automatically\n")
+            self.assertEqual(window.install_progress.value(), 6)
+            window.close()
+
+    def test_update_download_progress_handles_partial_output_and_verification(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]):
+            window = hymnro_launcher.HymnROLauncher()
+            window.update_installing = True
+            window.update_process = Mock()
+            window.update_process.readAll.side_effect = [
+                b"HYMNRO_DOWNLOAD 25 ", b"100\nHYMNRO_DOWNLOAD 100 100\nHYMNRO_DOWNLOAD_END\n",
+            ]
+            window.read_update_output()
+            self.assertEqual(window.update_output, "")
+            window.read_update_output()
+            self.assertEqual(window.install_progress.value(), 100)
+            self.assertEqual(window.install_progress.format(), "Download verified")
+            self.assertEqual(window.update_output, "")
+            window.update_process = None
+            window.update_installing = False
+            window.close()
+
+    def test_update_process_streams_progress_before_it_finishes(self):
+        script = (
+            "import time; "
+            "print('HYMNRO_DOWNLOAD 25 100', flush=True); time.sleep(.2); "
+            "print('HYMNRO_DOWNLOAD 100 100', flush=True); time.sleep(.2); "
+            "print('HYMNRO_DOWNLOAD_END', flush=True)"
+        )
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]), \
+             patch.object(hymnro_launcher, "backend_command", return_value=[sys.executable, "-c", script]), \
+             patch.object(hymnro_launcher.QMessageBox, "information"):
+            window = hymnro_launcher.HymnROLauncher()
+            window.update_installing = True
+            window.start_update_process(["install", "1.3.0"])
+            process = window.update_process
+            observed = []
+            process.readyRead.connect(lambda: observed.append(window.install_progress.value()))
+            loop = QEventLoop()
+            process.finished.connect(loop.quit)
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+            self.assertIn(25, observed)
+            self.assertIn(100, observed)
+            self.assertTrue(window.update_restart_required)
+            window.close()
+
+    def test_update_requires_confirmation_and_idle_game(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=["game"]), \
+             patch.object(hymnro_launcher, "native_installation", return_value=True), \
+             patch.object(hymnro_launcher.QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+             patch.object(hymnro_launcher.QMessageBox, "warning") as warning:
+            window = hymnro_launcher.HymnROLauncher()
+            window.update_process = Mock()
+            window.start_update_process = Mock()
+            window.finish_update_process(0, '{"version": "1.3.0"}')
+            window.start_update_process.assert_not_called()
+            self.assertEqual(window.update_label.text(), "v1.3.0 available")
+            self.assertFalse(window.update_installing)
+            warning.assert_called_once()
+            window.close()
+
+    def test_successful_update_requires_restart_before_actions(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]), \
+             patch.object(hymnro_launcher.QMessageBox, "information"):
+            window = hymnro_launcher.HymnROLauncher()
+            window.update_process = Mock()
+            window.update_installing = True
+            window.finish_update_process(0, "")
+            self.assertTrue(window.update_restart_required)
+            self.assertFalse(window.play_button.isEnabled())
+            self.assertFalse(window.update_button.isEnabled())
+            window.close()
+
+    def test_confirmed_update_disables_actions_and_blocks_closing(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]), \
+             patch.object(hymnro_launcher, "native_installation", return_value=True), \
+             patch.object(hymnro_launcher.QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as question, \
+             patch.object(hymnro_launcher.QMessageBox, "warning") as warning:
+            window = hymnro_launcher.HymnROLauncher()
+            window.update_process = Mock()
+            window.start_update_process = Mock()
+            window.finish_update_process(0, '{"version": "1.3.0"}')
+            self.assertIn("A new update has been found", question.call_args.args[2])
+            self.assertIn("Would you like to update to the latest version?", question.call_args.args[2])
+            window.start_update_process.assert_called_once_with(["install", "1.3.0"])
+            self.assertTrue(window.update_installing)
+            self.assertFalse(window.play_button.isEnabled())
+            event = Mock()
+            window.closeEvent(event)
+            event.ignore.assert_called_once()
+            warning.assert_called_once()
+            window.update_installing = False
+            window.close()
+
+    def test_source_update_opens_release_page_without_installing(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(hymnro_launcher, "CONF", Path(temporary) / "linux.env"), \
+             patch.object(hymnro_launcher.HymnROLauncher, "active_hymnro_processes", return_value=[]), \
+             patch.object(hymnro_launcher, "native_installation", return_value=False), \
+             patch.object(hymnro_launcher.QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+             patch.object(hymnro_launcher.QDesktopServices, "openUrl", return_value=True) as open_url:
+            window = hymnro_launcher.HymnROLauncher()
+            window.update_process = Mock()
+            window.start_update_process = Mock()
+            window.finish_update_process(0, '{"version": "1.3.0"}')
+            window.start_update_process.assert_not_called()
+            self.assertEqual(open_url.call_args.args[0].toString(), hymnro_launcher.REPOSITORY + "/releases")
+            window.close()
 
     def test_selects_game_folder_when_not_detected(self):
         with tempfile.TemporaryDirectory() as temporary:

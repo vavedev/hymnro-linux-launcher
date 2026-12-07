@@ -67,11 +67,12 @@ jobs:
           path: packages
       - name: Create draft release
         run: |
+          (cd packages && sha256sum */* | sed 's@  [^/]*/@  @') > packages/SHA256SUMS
           notes="release-notes/${TAG#v}.md"
           if [ -f "$notes" ]; then
-            gh release create "$TAG" packages/*/* --draft --verify-tag \
+            gh release create "$TAG" packages/*/* packages/SHA256SUMS --draft --verify-tag \
               --title "HymnRO Linux Launcher ${TAG#v}" --generate-notes --notes-file "$notes"
           else
-            gh release create "$TAG" packages/*/* --draft --verify-tag \
+            gh release create "$TAG" packages/*/* packages/SHA256SUMS --draft --verify-tag \
               --title "HymnRO Linux Launcher ${TAG#v}" --generate-notes
           fi
