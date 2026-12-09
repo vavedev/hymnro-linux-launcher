@@ -10,13 +10,16 @@ The launcher does not include or download the game.
 
   | Distribution | Package manager |
   | --- | --- |
-  | Debian, Ubuntu, Pop!_OS | `apt` |
-  | Arch Linux, CachyOS | `pacman` |
-  | Fedora, Nobara | `dnf` |
+  | Debian, Ubuntu, Pop!_OS and derivatives | `apt` |
+  | Arch Linux, CachyOS, Omarchy and derivatives | `pacman` |
+  | Fedora, Nobara and derivatives | `dnf` |
 
-  Only these distributions are detected. The packages require Python 3.12 or newer and PyQt6
-  6.6 or newer from the distribution. Debian-based setup also requires the `libasound2t64` and
-  `libgnutls30t64` i386 packages; older releases without these dependencies are not supported.
+  Derivatives are detected using `ID` and `ID_LIKE` in `/etc/os-release`; automatic updates
+  select the package for the detected family. Detection does not guarantee compatibility:
+  derivatives must provide the same package manager and required packages. The packages require
+  Python 3.12 or newer and PyQt6 6.6 or newer from the distribution. Debian-based setup also
+  requires the `libasound2t64` and `libgnutls30t64` i386 packages; older releases without these
+  dependencies are not supported.
   Arch-based systems need the multilib repository enabled.
 
 - An existing HymnRO folder containing `HymnRO.exe` and `HymnRO Patcher.exe`.
@@ -33,17 +36,17 @@ Download the package for your distribution from the
 [GitHub releases](https://github.com/vavedev/hymnro-linux-launcher/releases) and install it.
 Replace the example filename with the version you downloaded.
 
-Debian, Ubuntu, Pop!_OS:
+Debian, Ubuntu, Pop!_OS and derivatives:
 ```sh
 sudo apt install ./hymnro-linux-launcher_1.2.0_amd64.deb
 ```
 
-Arch Linux, CachyOS:
+Arch Linux, CachyOS, Omarchy and derivatives:
 ```sh
 sudo pacman -U ./hymnro-linux-launcher-1.2.0-1-x86_64.pkg.tar.zst
 ```
 
-Fedora, Nobara:
+Fedora, Nobara and derivatives:
 ```sh
 sudo dnf install ./hymnro-linux-launcher-1.2.0-1.x86_64.rpm
 ```

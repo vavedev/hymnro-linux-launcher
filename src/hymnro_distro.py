@@ -74,7 +74,7 @@ DISTROS = {
 
 FAMILY_IDS = {
     "debian": "debian", "ubuntu": "debian", "pop": "debian",
-    "arch": "arch", "cachyos": "arch",
+    "arch": "arch", "cachyos": "arch", "omarchy": "arch",
     "fedora": "fedora", "nobara": "fedora",
 }
 
@@ -91,7 +91,14 @@ def parse_os_release(text):
 
 
 def detect_family(os_release):
-    return FAMILY_IDS.get(os_release.get("ID", "").lower())
+    family = FAMILY_IDS.get(os_release.get("ID", "").lower())
+    if family:
+        return family
+    for distro_id in os_release.get("ID_LIKE", "").lower().split():
+        family = FAMILY_IDS.get(distro_id)
+        if family:
+            return family
+    return None
 
 
 def detect_distro(os_release_path="/etc/os-release"):
@@ -103,8 +110,7 @@ def detect_distro(os_release_path="/etc/os-release"):
     if family is None:
         name = values.get("PRETTY_NAME") or values.get("ID") or "this distribution"
         raise UnsupportedDistro(
-            f"{name} is not supported yet; supported: Debian, Ubuntu, Pop!_OS, "
-            "Arch Linux, CachyOS, Fedora and Nobara"
+            f"{name} is not supported yet; supported families: Debian, Arch Linux and Fedora"
         )
     return DISTROS[family]
 

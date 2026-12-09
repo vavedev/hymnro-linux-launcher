@@ -20,6 +20,7 @@ class DetectionTests(unittest.TestCase):
             'ID=pop\nID_LIKE="ubuntu debian"': "debian",
             'ID=arch': "arch",
             'ID=cachyos\nID_LIKE=arch': "arch",
+            'ID=omarchy\nID_LIKE=arch': "arch",
             'ID=fedora': "fedora",
             'ID=nobara\nID_LIKE="rhel centos fedora"': "fedora",
         }
@@ -27,11 +28,20 @@ class DetectionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(family(text), expected)
 
-    def test_other_distributions_are_not_enabled_by_id_like(self):
-        for text in ('ID=linuxmint\nID_LIKE="ubuntu debian"', 'ID=manjaro\nID_LIKE=arch',
-                     'ID=rhel\nID_LIKE=fedora', 'ID=opensuse-tumbleweed\nID_LIKE="suse opensuse"'):
+    def test_derivatives_are_detected_by_id_like(self):
+        cases = {
+            'ID=linuxmint\nID_LIKE="ubuntu debian"': "debian",
+            'ID=manjaro\nID_LIKE=arch': "arch",
+            'ID=other\nID_LIKE="unknown FEDORA"': "fedora",
+            'ID=other\nID_LIKE="arch debian"': "arch",
+            'ID=other\nID_LIKE="debian arch"': "debian",
+            'ID=ubuntu\nID_LIKE=arch': "debian",
+            'ID=opensuse-tumbleweed\nID_LIKE="suse opensuse"': None,
+            'ID=unknown': None,
+        }
+        for text, expected in cases.items():
             with self.subTest(text=text):
-                self.assertIsNone(family(text))
+                self.assertEqual(family(text), expected)
 
     def test_unknown_distro_is_reported_clearly(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -39,6 +49,18 @@ class DetectionTests(unittest.TestCase):
             path.write_text('PRETTY_NAME="NixOS 25.05"\nID=nixos\n')
             with self.assertRaisesRegex(d.UnsupportedDistro, "NixOS 25.05 is not supported"):
                 d.detect_distro(path)
+
+    def test_omarchy_uses_arch_package_plan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "os-release")
+            path.write_text('NAME="Omarchy"\nID=omarchy\nID_LIKE=arch\n')
+            distro = d.detect_distro(path)
+        plan = d.package_plan(distro, ["amd"])
+        self.assertEqual(distro.family, "arch")
+        self.assertIn("lib32-glibc", plan["lib32"])
+        self.assertEqual(plan["gpu32"], ["lib32-vulkan-radeon"])
+        self.assertEqual(d.install_command(distro, plan["base"])[:4],
+                         ["pacman", "-S", "--needed", "--noconfirm"])
 
 
 class PackageTests(unittest.TestCase):

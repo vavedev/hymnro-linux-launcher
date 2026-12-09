@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import hymnro_update as u
+import hymnro_distro as d
 
 
 NAMES = {
@@ -85,6 +86,18 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(content=content), patch.object(u, "open_url", return_value=Response(content)):
                 with self.assertRaises(u.UpdateError):
                     u.package_asset("1.3.0", "arch")
+
+    def test_derivative_selects_family_package_and_installer(self):
+        for os_release, family, manager in (
+            ('ID=linuxmint\nID_LIKE="ubuntu debian"', "debian", "apt-get"),
+            ('ID=manjaro\nID_LIKE=arch', "arch", "pacman"),
+            ('ID=other\nID_LIKE=fedora', "fedora", "dnf"),
+        ):
+            with self.subTest(family=family), patch.object(u, "open_url", return_value=Response(manifest())):
+                detected = d.detect_family(d.parse_os_release(os_release))
+                asset = u.package_asset("1.3.0", detected)
+                self.assertEqual(asset[0], NAMES[family])
+                self.assertEqual(u.install_command(detected, asset[0])[0], manager)
 
     def test_release_workflow_manifest_is_accepted_for_each_package(self):
         with tempfile.TemporaryDirectory() as temporary:
